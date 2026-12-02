@@ -149,11 +149,26 @@ final class DotationController
             return $erreur;
         }
 
+        // Répartition trimestrielle : tant qu'aucun trimestre n'est fourni,
+        // celle en place est conservée ; dès qu'un l'est, les quatre sont
+        // remplacés — une révision qui redéploie le calendrier le redéploie
+        // en entier.
+        $trimestres = null;
+        if (null !== $donnees->q1 || null !== $donnees->q2 || null !== $donnees->q3 || null !== $donnees->q4) {
+            $trimestres = [
+                null !== $donnees->q1 ? Montant::fromFcfa($donnees->q1) : null,
+                null !== $donnees->q2 ? Montant::fromFcfa($donnees->q2) : null,
+                null !== $donnees->q3 ? Montant::fromFcfa($donnees->q3) : null,
+                null !== $donnees->q4 ? Montant::fromFcfa($donnees->q4) : null,
+            ];
+        }
+
         $this->revision->reviser(
             $dotation,
             Montant::fromFcfa((int) $donnees->montant),
             trim($donnees->motif),
             null !== $donnees->montantValideCopil ? Montant::fromFcfa($donnees->montantValideCopil) : null,
+            $trimestres,
         );
 
         return new JsonResponse($this->normalizer->normaliser($dotation));

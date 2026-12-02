@@ -13,7 +13,7 @@ use Symfony\Component\HttpFoundation\File\UploadedFile;
  * Lit un fichier d'import déposé par un utilisateur — Excel (.xlsx, .xls) ou
  * CSV — et le ramène à des lignes `cle => valeur texte`, après tous les
  * contrôles qui valent pour le fichier entier :
- *  - taille (5 Mo) et nombre de lignes (2 000) ;
+ *  - taille (5 Mo) et nombre de lignes (5 000) ;
  *  - extension cohérente avec le contenu réel : le type MIME annoncé par le
  *    navigateur ne prouve rien, on lit la signature du fichier ;
  *  - encodage du CSV : UTF-8 (avec ou sans BOM), UTF-16, ou Windows-1252
@@ -25,7 +25,13 @@ use Symfony\Component\HttpFoundation\File\UploadedFile;
 final class LecteurFichierImport
 {
     public const TAILLE_MAX_OCTETS = 5 * 1024 * 1024;
-    public const LIGNES_MAX = 2000;
+    /**
+     * Relevé de 2 000 à 5 000 pour l'extrait d'engagements de la
+     * comptabilité (2 004 lignes sur janvier 2024 - octobre 2026, 165 Ko) :
+     * la limite servait à borner le travail d'analyse, pas à borner un
+     * historique. Le plafond de taille, lui, ne bouge pas.
+     */
+    public const LIGNES_MAX = 5000;
 
     /** Types MIME (lus par finfo sur le contenu) admis pour chaque extension. */
     private const MIMES = [

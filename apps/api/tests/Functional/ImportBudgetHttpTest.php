@@ -84,29 +84,33 @@ final class ImportBudgetHttpTest extends WebTestCase
             $client->request('POST', '/api/v1/imports/engagements', files: ['fichier' => $this->copie($fichier)]);
             self::assertResponseIsSuccessful();
             $apercu = $this->corps($client);
-            self::assertSame(['lignes' => 7, 'creations' => 3, 'misesAJour' => 0, 'existantes' => 0, 'doublons' => 1, 'erreurs' => 3], $apercu['resume']);
+            self::assertSame(['lignes' => 7, 'creations' => 4, 'misesAJour' => 0, 'existantes' => 0, 'doublons' => 1, 'neutralisees' => 0, 'erreurs' => 2], $apercu['resume']);
             $statuts = array_column($apercu['lignes'], 'statut', 'ligne');
-            self::assertSame(['creation', 'creation', 'erreur', 'erreur', 'doublon', 'creation', 'erreur'], array_values($statuts));
+            self::assertSame(['creation', 'creation', 'creation', 'erreur', 'doublon', 'creation', 'erreur'], array_values($statuts));
             // Montant::formater() sépare les milliers par une espace insécable.
             $messages = (string) preg_replace('/\s/u', ' ', implode(' ', $apercu['lignes'][1]['messages']));
             self::assertStringContainsString('atteindrait 6 000 000 FCFA pour une dotation de 5 000 000 FCFA', $messages, 'Le plafond est annoncé dès l\'aperçu.');
-            self::assertStringContainsString('Aucune dotation', $apercu['lignes'][2]['messages'][0]);
+            // Sans dotation, la ligne entre quand même, en brouillon : un
+            // extrait de la comptabilité n'est pas amputé de ce que SISEP ne
+            // sait pas encore plafonner (décision de l'UGP du 01/12/2026).
+            self::assertStringContainsString('aucune dotation notifiée', $apercu['lignes'][2]['messages'][1]);
+            self::assertStringContainsString('restera en brouillon', $apercu['lignes'][2]['messages'][1]);
             self::assertStringContainsString('précisez laquelle', $apercu['lignes'][3]['messages'][0]);
             self::assertCount(3, $apercu['lignes'][6]['messages'], 'Nature, montant et date : chaque problème est signalé.');
 
             $client->request('POST', '/api/v1/imports/engagements', parameters: ['confirmer' => '1'], files: ['fichier' => $this->copie($fichier)]);
             self::assertResponseStatusCodeSame(201);
             $importes = $this->em->getRepository(Engagement::class)->findBy(['exercice' => $f['exercice']], ['referenceMarche' => 'ASC']);
-            self::assertSame(['BC-1', 'BC-2', 'BC-4'], array_map(static fn (Engagement $e) => $e->getReferenceMarche(), $importes));
+            self::assertSame(['BC-1', 'BC-2', 'BC-3', 'BC-4'], array_map(static fn (Engagement $e) => $e->getReferenceMarche(), $importes));
             foreach ($importes as $e) {
-                self::assertSame(StatutEcriture::BROUILLON, $e->getStatut(), 'Un import ne valide jamais.');
+                self::assertSame(StatutEcriture::BROUILLON, $e->getStatut(), 'Le gestionnaire importe sans valider.');
                 self::assertSame('gestion@example.test', $e->getCreePar()->getEmail());
             }
-            self::assertSame(1_250_000, $importes[2]->getMontant()->versFcfa(), '« 1 250 000 » est lu comme un montant.');
+            self::assertSame(1_250_000, $importes[3]->getMontant()->versFcfa(), '« 1 250 000 » est lu comme un montant.');
 
             // Réimporter le même fichier n'ajoute rien.
             $client->request('POST', '/api/v1/imports/engagements', parameters: ['confirmer' => '1'], files: ['fichier' => $this->copie($fichier)]);
-            self::assertSame(3, $this->corps($client)['resume']['existantes']);
+            self::assertSame(4, $this->corps($client)['resume']['existantes']);
 
             // Validation en lot : le gestionnaire n'a pas le droit de valider…
             $uuids = array_map(static fn (Engagement $e) => $e->getUuid()->toRfc4122(), $importes);
@@ -117,14 +121,15 @@ final class ImportBudgetHttpTest extends WebTestCase
             $this->connecter($client, 'coord@example.test');
             $client->request('GET', '/api/v1/budget/a-valider');
             self::assertResponseIsSuccessful();
-            self::assertCount(3, $this->corps($client)['engagements']);
+            self::assertCount(4, $this->corps($client)['engagements']);
             $client->request('POST', '/api/v1/engagements/valider-lot', server: ['CONTENT_TYPE' => 'application/json'], content: json_encode(['engagements' => $uuids], \JSON_THROW_ON_ERROR));
             self::assertResponseIsSuccessful();
             $lot = $this->corps($client);
             self::assertSame(2, $lot['validees']);
-            self::assertCount(1, $lot['refus']);
-            self::assertSame('BC-2', $lot['refus'][0]['reference']);
-            self::assertStringContainsString('au-delà de la dotation', $lot['refus'][0]['motif']);
+            self::assertCount(2, $lot['refus']);
+            $refus = array_column($lot['refus'], 'motif', 'reference');
+            self::assertStringContainsString('au-delà de la dotation', $refus['BC-2']);
+            self::assertStringContainsString('Aucune dotation', $refus['BC-3'], 'La ligne sans dotation attend sa dotation pour être validée.');
         } finally {
             $this->rollback();
         }
@@ -146,12 +151,13 @@ final class ImportBudgetHttpTest extends WebTestCase
                 self::assertResponseStatusCodeSame(201);
             };
 
-            // Importé, validé, puis annulé pour correction.
+            // Importé — validé dès l'import, le RSE validant ses propres
+            // écritures (budget.validation_directe) — puis annulé pour
+            // correction.
             $importer('1000');
             $premier = $this->em->getRepository(Engagement::class)->findOneBy(['referenceMarche' => 'BC-REF']);
             self::assertNotNull($premier);
-            $client->request('POST', "/api/v1/engagements/{$premier->getUuid()->toRfc4122()}/valider");
-            self::assertResponseIsSuccessful();
+            self::assertSame(StatutEcriture::VALIDE, $premier->getStatut());
             $client->request('POST', "/api/v1/engagements/{$premier->getUuid()->toRfc4122()}/annuler-validee", server: ['CONTENT_TYPE' => 'application/json'], content: json_encode(['motif' => 'Mauvais montant'], \JSON_THROW_ON_ERROR));
             self::assertResponseIsSuccessful();
 
@@ -227,7 +233,7 @@ final class ImportBudgetHttpTest extends WebTestCase
             $client->request('POST', '/api/v1/imports/depenses', files: ['fichier' => $fichier]);
             self::assertResponseIsSuccessful();
             $apercu = $this->corps($client);
-            self::assertSame(['lignes' => 5, 'creations' => 3, 'misesAJour' => 0, 'existantes' => 0, 'doublons' => 1, 'erreurs' => 1], $apercu['resume']);
+            self::assertSame(['lignes' => 5, 'creations' => 3, 'misesAJour' => 0, 'existantes' => 0, 'doublons' => 1, 'neutralisees' => 0, 'erreurs' => 1], $apercu['resume']);
             self::assertStringContainsString('atteindrait', implode(' ', $apercu['lignes'][1]['messages']), 'Le décaissé au-delà de l\'engagé est annoncé.');
             self::assertStringContainsString('Aucun engagement', $apercu['lignes'][2]['messages'][0]);
             self::assertStringContainsString('pas encore validé', implode(' ', $apercu['lignes'][4]['messages']));
@@ -300,17 +306,25 @@ final class ImportBudgetHttpTest extends WebTestCase
             self::assertResponseStatusCodeSame(201);
             self::assertSame('valide', $this->corps($client)['statut']);
 
-            // Ce qu'il importe arrive en brouillon ; il le valide lui-même.
+            // Ce qu'il importe est validé dès l'import, sous le verrou de la
+            // dotation — comme sa saisie (décision du 01/12/2026 : 2 000
+            // écritures d'historique ne se valident pas une par une). Ce qui
+            // dépasse le plafond reste en brouillon plutôt que de faire
+            // échouer le fichier : 4 M + 1 M déjà engagés, la dotation est à
+            // 10 M, donc RSE-3 passe et RSE-4 non.
             $client->request('POST', '/api/v1/imports/engagements', parameters: ['confirmer' => '1'], files: ['fichier' => $this->classeur([
                 self::ENTETES_ENGAGEMENTS,
                 ['9.1.1', 'RSE-3', 'Fournitures', '1000000', "15/03/{$annee}", '', ''],
+                ['9.1.1', 'RSE-4', 'Fournitures', '9000000', "15/03/{$annee}", '', ''],
             ])]);
             self::assertResponseStatusCodeSame(201);
             $importe = $this->em->getRepository(Engagement::class)->findOneBy(['referenceMarche' => 'RSE-3']);
             self::assertNotNull($importe);
-            self::assertSame(StatutEcriture::BROUILLON, $importe->getStatut());
-            $client->request('POST', '/api/v1/engagements/valider-lot', server: $json, content: json_encode(['engagements' => [$importe->getUuid()->toRfc4122()]], \JSON_THROW_ON_ERROR));
-            self::assertSame(1, $this->corps($client)['validees']);
+            self::assertSame(StatutEcriture::VALIDE, $importe->getStatut());
+            self::assertSame('rse@example.test', $importe->getValidePar()?->getEmail());
+            $debordant = $this->em->getRepository(Engagement::class)->findOneBy(['referenceMarche' => 'RSE-4']);
+            self::assertNotNull($debordant);
+            self::assertSame(StatutEcriture::BROUILLON, $debordant->getStatut(), 'Au-delà de la dotation, la ligne entre mais reste à valider.');
 
             // Le gestionnaire budgétaire : toujours en brouillon.
             $this->connecter($client, 'gestion@example.test');
@@ -326,6 +340,67 @@ final class ImportBudgetHttpTest extends WebTestCase
             self::assertSame('brouillon', $admin['statut']);
             $client->request('POST', '/api/v1/engagements/'.$admin['uuid'].'/valider');
             self::assertResponseStatusCodeSame(422);
+        } finally {
+            $this->rollback();
+        }
+    }
+
+    /**
+     * L'extrait de la comptabilité de l'ANSD ne porte aucune référence de
+     * marché, et ses annulations sont des montants négatifs. Ces deux
+     * formes sont admises depuis le 01/12/2026 : sans référence, l'identité
+     * est l'empreinte de la ligne et son rang parmi les lignes identiques ;
+     * un négatif efface la ligne positive qu'il annule, et les deux sont
+     * écartées.
+     */
+    public function testUnExtraitSansReferenceAvecSesAnnulations(): void
+    {
+        [$client, $f] = $this->demarrer();
+
+        try {
+            $annee = $f['annee'];
+            $date = "15/03/{$annee}";
+            $this->connecter($client, 'gestion@example.test');
+
+            $fichier = fn (): UploadedFile => $this->classeur([
+                self::ENTETES_ENGAGEMENTS,
+                // Trois droits de timbre identiques le même jour : trois
+                // engagements, pas un doublon à écarter.
+                ['9.1.1', '', 'Fournitures', '200', $date, '', "DROITS D'ENREGISTREMENT-TIMBRE"],
+                ['9.1.1', '', 'Fournitures', '200', $date, '', "DROITS D'ENREGISTREMENT-TIMBRE"],
+                ['9.1.1', '', 'Fournitures', '200', $date, '', "DROITS D'ENREGISTREMENT-TIMBRE"],
+                // Une charge et son annulation : elles s'effacent.
+                ['9.1.1', '', 'Travaux (construction, réaménagement…)', '300000', $date, '', 'TRAVAUX CLOISONNEMENT'],
+                ['9.1.1', '', 'Travaux (construction, réaménagement…)', '-300000', $date, '', 'ANNULATION CHARGE TRAVAUX CLOISONNEMENT'],
+                // Un négatif orphelin : refusé, jamais deviné.
+                ['9.1.1', '', 'Fournitures', '-7000', $date, '', 'REGUL TROP PERCU'],
+            ]);
+
+            $client->request('POST', '/api/v1/imports/engagements', files: ['fichier' => $fichier()]);
+            self::assertResponseIsSuccessful();
+            $apercu = $this->corps($client);
+            self::assertSame(
+                ['lignes' => 6, 'creations' => 3, 'misesAJour' => 0, 'existantes' => 0, 'doublons' => 0, 'neutralisees' => 2, 'erreurs' => 1],
+                $apercu['resume'],
+            );
+            self::assertSame(['creation', 'creation', 'creation', 'neutralisee', 'neutralisee', 'erreur'], array_column($apercu['lignes'], 'statut'));
+            self::assertStringContainsString('Effacée par le montant négatif de la ligne 6', $apercu['lignes'][3]['messages'][0]);
+            self::assertStringContainsString('sans ligne positive correspondante', $apercu['lignes'][5]['messages'][0]);
+
+            $client->request('POST', '/api/v1/imports/engagements', parameters: ['confirmer' => '1'], files: ['fichier' => $fichier()]);
+            self::assertResponseStatusCodeSame(201);
+            $timbres = $this->em->getRepository(Engagement::class)->findBy(['exercice' => $f['exercice'], 'montant' => Montant::fromFcfa(200)]);
+            self::assertCount(3, $timbres, 'Trois lignes identiques sont trois engagements.');
+            self::assertCount(0, $this->em->getRepository(Engagement::class)->findBy(['montant' => Montant::fromFcfa(300_000)]), 'La charge annulée n\'entre pas.');
+
+            // Réimporté, le même fichier ne crée rien : l'empreinte et le
+            // rang suffisent à reconnaître une ligne sans référence.
+            $client->request('POST', '/api/v1/imports/engagements', parameters: ['confirmer' => '1'], files: ['fichier' => $fichier()]);
+            self::assertResponseStatusCodeSame(201);
+            self::assertSame(
+                ['lignes' => 6, 'creations' => 0, 'misesAJour' => 0, 'existantes' => 3, 'doublons' => 0, 'neutralisees' => 2, 'erreurs' => 1],
+                $this->corps($client)['resume'],
+            );
         } finally {
             $this->rollback();
         }

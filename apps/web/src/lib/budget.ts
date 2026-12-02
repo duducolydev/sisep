@@ -204,7 +204,15 @@ export function creerDotation(entree: {
   return apiClient.post<{ uuid: string }>('/dotations', entree)
 }
 
-export function reviserDotation(uuid: string, entree: { montant: number; motif: string; montantValideCopil?: number }) {
+/**
+ * `q1..q4` ne sont envoyés que si la répartition change : omis tous les
+ * quatre, le serveur conserve celle en place ; dès que l'un est fourni, les
+ * quatre remplacent l'ancienne.
+ */
+export function reviserDotation(
+  uuid: string,
+  entree: { montant: number; motif: string; montantValideCopil?: number; q1?: number; q2?: number; q3?: number; q4?: number },
+) {
   return apiClient.post<Dotation>(`/dotations/${uuid}/reviser`, entree)
 }
 

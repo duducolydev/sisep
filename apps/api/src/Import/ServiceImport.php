@@ -74,6 +74,7 @@ final class ServiceImport
                 'misesAJour' => $compter(LigneImport::MISE_A_JOUR),
                 'existantes' => $compter(LigneImport::EXISTANTE),
                 'doublons' => $compter(LigneImport::DOUBLON),
+                'neutralisees' => $compter(LigneImport::NEUTRALISEE),
                 'erreurs' => $compter(LigneImport::ERREUR),
             ],
             'lignes' => array_map(static fn (LigneImport $l) => $l->versTableau(), $verdicts),

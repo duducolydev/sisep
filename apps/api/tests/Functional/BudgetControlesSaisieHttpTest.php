@@ -184,6 +184,48 @@ final class BudgetControlesSaisieHttpTest extends WebTestCase
         self::assertSame(404, $this->poster('/api/v1/dotations/00000000-0000-4000-8000-000000000000/reviser', ['montant' => 5, 'motif' => 'x'])[0]);
     }
 
+    /**
+     * Demande de l'UGP du 01/12/2026 : la notification propose une
+     * répartition trimestrielle, la révision devait pouvoir la refaire. Une
+     * révision qui ne parle que du montant annuel ne l'efface pas pour
+     * autant — le calendrier de décaissement en place survit.
+     */
+    public function testUneRevisionRepartitLesTrimestres(): void
+    {
+        $this->connecter('rse');
+        $dotation = $this->dotation(['activite' => $this->sansLigne], 1_200, ['q1' => 120, 'q2' => 660, 'q3' => 240, 'q4' => 180]);
+
+        // Sans trimestre fourni, la répartition en place est conservée.
+        [$statut, $corps] = $this->poster("/api/v1/dotations/{$dotation}/reviser", ['montant' => 2_400, 'motif' => 'Budget doublé']);
+        self::assertSame(200, $statut);
+        self::assertSame([120, 660, 240, 180], [$corps['q1'], $corps['q2'], $corps['q3'], $corps['q4']]);
+
+        // Dès qu'un trimestre est fourni, les quatre sont remplacés : un
+        // trimestre laissé de côté repart à vide, une révision qui
+        // redéploie le calendrier le redéploie en entier.
+        [$statut, $corps] = $this->poster("/api/v1/dotations/{$dotation}/reviser", [
+            'montant' => 2_400, 'motif' => 'Décalage sur le second semestre', 'q3' => 1_400, 'q4' => 1_000,
+        ]);
+        self::assertSame(200, $statut);
+        self::assertSame([null, null, 1_400, 1_000], [$corps['q1'], $corps['q2'], $corps['q3'], $corps['q4']]);
+
+        // Et la trajectoire prévue suit la nouvelle répartition : plus rien
+        // au premier semestre, tout au second.
+        $this->em->clear();
+        $this->client->request('GET', "/api/v1/projets/{$this->projet}/decaissement?exercice=2026");
+        self::assertResponseIsSuccessful();
+        $corps = json_decode((string) $this->client->getResponse()->getContent(), true, flags: \JSON_THROW_ON_ERROR);
+        $prevu = array_column($corps['points'], 'prevu', 'mois');
+        self::assertSame(0, $prevu['2026-06'], 'Les trimestres déplacés déplacent la trajectoire.');
+        self::assertSame(1_400, $prevu['2026-09']);
+        self::assertSame(2_400, $prevu['2026-12']);
+
+        // La somme des trimestres n'est pas contrainte — le PTBA lui-même ne
+        // boucle pas toujours — mais un trimestre négatif est refusé.
+        self::assertSame(200, $this->poster("/api/v1/dotations/{$dotation}/reviser", ['montant' => 2_400, 'motif' => 'Écart assumé', 'q1' => 1])[0]);
+        self::assertSame(422, $this->poster("/api/v1/dotations/{$dotation}/reviser", ['montant' => 2_400, 'motif' => 'x', 'q2' => -1])[0]);
+    }
+
     public function testLePlafondResteLeNotifieQuelQueSoitLeCopil(): void
     {
         $this->connecter('gestion');

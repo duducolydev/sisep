@@ -6,13 +6,13 @@ export type TypeImport = 'personnel' | 'effectifs-enqueteurs' | 'points-focaux' 
 export const TAILLE_MAX_IMPORT_OCTETS = 5 * 1024 * 1024
 export const EXTENSIONS_IMPORT = ['.xlsx', '.xls', '.csv']
 
-export type StatutLigneImport = 'creation' | 'mise_a_jour' | 'existante' | 'doublon' | 'erreur'
+export type StatutLigneImport = 'creation' | 'mise_a_jour' | 'existante' | 'doublon' | 'neutralisee' | 'erreur'
 
 export interface RapportImport {
   type: TypeImport
   applique: boolean
   fichier: { nom: string; tailleOctets: number; format: string; encodage: string | null; colonnesIgnorees: string[] }
-  resume: { lignes: number; creations: number; misesAJour: number; existantes: number; doublons: number; erreurs: number }
+  resume: { lignes: number; creations: number; misesAJour: number; existantes: number; doublons: number; neutralisees: number; erreurs: number }
   lignes: { ligne: number; libelle: string; statut: StatutLigneImport; messages: string[] }[]
 }
 

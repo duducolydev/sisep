@@ -18,6 +18,7 @@ const STATUTS: Record<StatutLigneImport, { libelle: string; classe: string }> = 
   mise_a_jour: { libelle: 'À mettre à jour', classe: 'bg-accent-bg text-accent' },
   existante: { libelle: 'Déjà présente', classe: 'bg-nested text-muted' },
   doublon: { libelle: 'Doublon', classe: 'bg-nested text-muted' },
+  neutralisee: { libelle: 'Neutralisée', classe: 'bg-nested text-muted' },
   erreur: { libelle: 'Erreur', classe: 'bg-bad-bg text-bad' },
 }
 
@@ -143,6 +144,13 @@ export function ImportExcelModale({ type, titre, onFermer, onImporte, avecMiseAJ
               {avecMiseAJour && <Compteur libelle="à mettre à jour" valeur={apercu.resume.misesAJour} classe={STATUTS.mise_a_jour.classe} />}
               <Compteur libelle={apercu.resume.existantes > 1 ? 'déjà présentes' : 'déjà présente'} valeur={apercu.resume.existantes} classe={STATUTS.existante.classe} />
               <Compteur libelle={apercu.resume.doublons > 1 ? 'doublons' : 'doublon'} valeur={apercu.resume.doublons} classe={STATUTS.doublon.classe} />
+              {apercu.resume.neutralisees > 0 && (
+                <Compteur
+                  libelle={apercu.resume.neutralisees > 1 ? 'neutralisées' : 'neutralisée'}
+                  valeur={apercu.resume.neutralisees}
+                  classe={STATUTS.neutralisee.classe}
+                />
+              )}
               <Compteur libelle={apercu.resume.erreurs > 1 ? 'erreurs' : 'erreur'} valeur={apercu.resume.erreurs} classe={STATUTS.erreur.classe} />
             </ul>
             <p className="text-xs text-muted">

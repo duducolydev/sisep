@@ -12,10 +12,16 @@ const schema = z.object({
   montant: z.coerce.number().int('Le montant est un nombre entier de FCFA.').nonnegative('Le montant ne peut pas être négatif.'),
   motif: z.string().trim().min(1, 'Le motif de la révision est requis.').max(1000, 'Le motif tient en 1000 caractères au plus.'),
   montantValideCopil: z.coerce.number().int().nonnegative().optional().or(z.literal('')),
+  q1: z.coerce.number().int().nonnegative().optional().or(z.literal('')),
+  q2: z.coerce.number().int().nonnegative().optional().or(z.literal('')),
+  q3: z.coerce.number().int().nonnegative().optional().or(z.literal('')),
+  q4: z.coerce.number().int().nonnegative().optional().or(z.literal('')),
 })
 
 type FormEntree = z.input<typeof schema>
 type FormValues = z.output<typeof schema>
+
+const TRIMESTRES = ['q1', 'q2', 'q3', 'q4'] as const
 
 interface ReviserDotationModaleProps {
   dotation: Dotation
@@ -30,19 +36,44 @@ export function ReviserDotationModale({ dotation, activiteUuid, onFermer }: Revi
   const {
     register,
     handleSubmit,
+    watch,
     formState: { errors, isSubmitting },
   } = useForm<FormEntree, unknown, FormValues>({
     resolver: zodResolver(schema),
-    defaultValues: { montant: dotation.montant, motif: '', montantValideCopil: dotation.montantValideCopil ?? '' },
+    defaultValues: {
+      montant: dotation.montant,
+      motif: '',
+      montantValideCopil: dotation.montantValideCopil ?? '',
+      q1: dotation.q1 ?? '',
+      q2: dotation.q2 ?? '',
+      q3: dotation.q3 ?? '',
+      q4: dotation.q4 ?? '',
+    },
   })
+
+  // Grandeurs dérivées, jamais stockées : la somme des trimestres et son
+  // écart au montant notifié se recalculent à chaque frappe. L'écart
+  // n'empêche pas de réviser — le PTBA lui-même ne boucle pas toujours —
+  // mais il se voit.
+  const saisis = watch(TRIMESTRES)
+  const nombre = (v: unknown) => (v === '' || v === undefined || v === null ? 0 : Number(v))
+  const repartiti = saisis.reduce<number>((total, v) => total + nombre(v), 0)
+  const montantSaisi = nombre(watch('montant'))
+  const ecart = repartiti - montantSaisi
+  const repartitionRenseignee = saisis.some((v) => v !== '' && v !== undefined && v !== null)
 
   async function onSubmit(valeurs: FormValues) {
     setErreur(null)
+    const trimestre = (v: number | '' | undefined) => (v === '' || v === undefined ? undefined : v)
     try {
       await reviserDotation(dotation.uuid, {
         montant: valeurs.montant,
         motif: valeurs.motif,
         montantValideCopil: valeurs.montantValideCopil === '' ? undefined : valeurs.montantValideCopil,
+        q1: trimestre(valeurs.q1),
+        q2: trimestre(valeurs.q2),
+        q3: trimestre(valeurs.q3),
+        q4: trimestre(valeurs.q4),
       })
       await queryClient.invalidateQueries({ queryKey: ['activite', activiteUuid] })
       await queryClient.invalidateQueries({ queryKey: ['budget'] })
@@ -76,6 +107,43 @@ export function ReviserDotationModale({ dotation, activiteUuid, onFermer }: Revi
           <textarea id="motif" rows={3} maxLength={1000} className="rounded-[var(--radius-controle)] border border-border px-3 py-2" {...register('motif')} />
           {errors.motif && <p className="text-bad text-sm">{errors.motif.message}</p>}
         </div>
+
+        <details open={repartitionRenseignee} className="rounded-[var(--radius-controle)] border border-border px-3 py-2">
+          <summary className="cursor-pointer text-sm text-muted">Répartition trimestrielle</summary>
+          <div className="mt-3 grid grid-cols-4 gap-3">
+            {TRIMESTRES.map((champ, i) => (
+              <div key={champ} className="flex flex-col gap-1">
+                <label htmlFor={champ}>TRIM {i + 1}</label>
+                <input
+                  id={champ}
+                  type="number"
+                  className="chiffres rounded-[var(--radius-controle)] border border-border px-2 py-1.5 text-right"
+                  {...register(champ)}
+                />
+                {errors[champ] && <p className="text-bad text-xs">{errors[champ]?.message}</p>}
+              </div>
+            ))}
+          </div>
+          <p className="mt-3 text-xs text-muted">
+            {repartitionRenseignee ? (
+              <>
+                Total réparti : <span className="chiffres">{formaterFcfa(repartiti)}</span>
+                {ecart !== 0 && (
+                  <>
+                    {' '}
+                    · écart au notifié :{' '}
+                    <span className="chiffres text-bad">
+                      {ecart > 0 ? '+' : '−'}
+                      {formaterFcfa(Math.abs(ecart))}
+                    </span>
+                  </>
+                )}
+              </>
+            ) : (
+              'Laissée vide, la répartition en place est conservée.'
+            )}
+          </p>
+        </details>
 
         <div className="flex flex-col gap-1">
           <label htmlFor="montantValideCopil">Référence COPIL (FCFA, optionnel)</label>

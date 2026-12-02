@@ -31,6 +31,12 @@ final class Normalisation
             // Espace insécable : invisible à la lecture, bloquant à la
             // comparaison. Les classeurs en sont pleins.
             "\u{a0}" => ' ',
+            // Apostrophe typographique : Word et Excel la substituent à la
+            // saisie, le PTBA en est plein et les extraits de la
+            // comptabilité portent la droite. « D’UN » et « D'UN » doivent
+            // être le même libellé, sans quoi aucun rapprochement de ligne
+            // budgétaire ne tient.
+            "\u{2019}" => "'", "\u{2018}" => "'", "\u{02bc}" => "'", '´' => "'", '`' => "'",
         ]);
 
         return trim(preg_replace('/\s+/u', ' ', $sansAccent) ?? '');

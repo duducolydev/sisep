@@ -79,7 +79,7 @@ final class ImportHttpTest extends WebTestCase
             self::assertResponseIsSuccessful();
             $apercu = $this->corps($client);
             self::assertFalse($apercu['applique']);
-            self::assertSame(['lignes' => 4, 'creations' => 1, 'misesAJour' => 0, 'existantes' => 1, 'doublons' => 1, 'erreurs' => 1], $apercu['resume'], 'La ligne vide est sautée.');
+            self::assertSame(['lignes' => 4, 'creations' => 1, 'misesAJour' => 0, 'existantes' => 1, 'doublons' => 1, 'neutralisees' => 0, 'erreurs' => 1], $apercu['resume'], 'La ligne vide est sautée.');
             self::assertSame([2, 3, 4, 5], array_column($apercu['lignes'], 'ligne'), 'Numéros de ligne tels qu\'Excel les affiche.');
             $erreur = $apercu['lignes'][3];
             self::assertSame('erreur', $erreur['statut']);

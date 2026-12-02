@@ -6,8 +6,8 @@ namespace App\Import;
 
 /**
  * Verdict sur une ligne du fichier : ce qu'elle deviendra (création, mise à
- * jour), pourquoi elle est écartée (doublon, déjà présente, erreur), et de
- * quoi l'appliquer si elle est retenue.
+ * jour), pourquoi elle est écartée (doublon, déjà présente, neutralisée,
+ * erreur), et de quoi l'appliquer si elle est retenue.
  */
 final class LigneImport
 {
@@ -15,6 +15,12 @@ final class LigneImport
     public const MISE_A_JOUR = 'mise_a_jour';
     public const EXISTANTE = 'existante';
     public const DOUBLON = 'doublon';
+    /**
+     * Deux lignes du fichier s'annulent (un engagement et son annulation
+     * comptable) : aucune des deux n'est importée. Écartée sans être une
+     * erreur — le fichier est juste, c'est son solde qui est nul.
+     */
+    public const NEUTRALISEE = 'neutralisee';
     public const ERREUR = 'erreur';
 
     /**

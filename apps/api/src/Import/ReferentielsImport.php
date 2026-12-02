@@ -130,8 +130,28 @@ final class ReferentielsImport implements ResetInterface
     }
 
     /**
-     * Nature d'engagement depuis son libellé (« Fournitures ») ou son code
-     * (« fournitures »).
+     * Nomenclature de la comptabilité de l'ANSD ramenée à celle de SISEP.
+     * Les deux ne découpent pas pareil : la compta distingue « Fournitures /
+     * acquisition de biens » et « Fournitures / services » là où SISEP
+     * sépare l'acquisition de biens du service courant, et elle garde une
+     * rubrique pour ce que le seul libellé d'une écriture ne permet pas de
+     * trancher — qui retombe sur « autres natures de fonctionnement »,
+     * jamais sur une nature choisie au hasard.
+     */
+    private const NATURES_COMPTABLES = [
+        'SALAIRES' => NatureEngagement::SALAIRE,
+        'FOURNITURES / SERVICES' => NatureEngagement::SERVICE_COURANT,
+        'FOURNITURES / ACQUISITION DE BIENS' => NatureEngagement::ACQUISITION_BIENS,
+        'REMBOURSEMENT DE TRANSPORTS' => NatureEngagement::REMBOURSEMENT_TRANSPORT,
+        'AUTRES NATURE DE FONCTIONNEMENT' => NatureEngagement::AUTRE_FONCTIONNEMENT,
+        'NATURE NON DETERMINABLE AVEC CERTITUDE A PARTIR DU SEUL LIBELLE' => NatureEngagement::AUTRE_FONCTIONNEMENT,
+        'PRESTATION INTELLECTUELLE' => NatureEngagement::SERVICE_CONSULTATION,
+    ];
+
+    /**
+     * Nature d'engagement depuis son libellé (« Fournitures »), son code
+     * (« fournitures ») ou son libellé dans la comptabilité de l'ANSD
+     * (« Fournitures / services »).
      *
      * @param list<string> $erreurs
      */
@@ -145,6 +165,9 @@ final class ReferentielsImport implements ResetInterface
             if ($cle === Normalisation::cle($nature->value) || $cle === Normalisation::cle(LibellesExport::nature($nature->value))) {
                 return $nature;
             }
+        }
+        if (isset(self::NATURES_COMPTABLES[$cle])) {
+            return self::NATURES_COMPTABLES[$cle];
         }
         $erreurs[] = \sprintf('Nature « %s » inconnue : choisissez une valeur de la liste.', $valeur);
 

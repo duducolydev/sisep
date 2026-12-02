@@ -123,13 +123,26 @@ class Dotation
         return $this->montant;
     }
 
-    /** Contrôles et verrou : DotationRevisionService. Sans montant COPIL fourni, la référence existante est conservée. */
-    public function reviser(Montant $montant, string $motif, ?Montant $montantValideCopil): void
+    /**
+     * Contrôles et verrou : DotationRevisionService. Sans montant COPIL
+     * fourni, la référence existante est conservée.
+     *
+     * $trimestres remplace la répartition entière, ou null la laisse telle
+     * quelle : une révision qui ne parle que du montant annuel ne doit pas
+     * effacer le calendrier de décaissement en place (demande de l'UGP du
+     * 01/12/2026).
+     *
+     * @param array{0: ?Montant, 1: ?Montant, 2: ?Montant, 3: ?Montant}|null $trimestres
+     */
+    public function reviser(Montant $montant, string $motif, ?Montant $montantValideCopil, ?array $trimestres = null): void
     {
         $this->montant = $montant;
         $this->commentaireRevision = $motif;
         if (null !== $montantValideCopil) {
             $this->montantValideCopil = $montantValideCopil;
+        }
+        if (null !== $trimestres) {
+            [$this->q1, $this->q2, $this->q3, $this->q4] = $trimestres;
         }
     }
 
