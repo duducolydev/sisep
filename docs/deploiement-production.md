@@ -170,11 +170,25 @@ cd /opt/sisep && git pull        # ou rsync depuis le poste
 ./deploy/deployer.sh
 ```
 
+`git pull` n'est pas facultatif : `deployer.sh` construit ce qu'il trouve
+dans la copie de travail, il ne va jamais chercher le code lui-même. L'oubli
+donne un déploiement entièrement vert qui ne change rien — le script affiche
+donc la révision qu'il déploie et refuse de partir si la copie est en retard
+sur son distant.
+
 Pour recharger les classeurs après une révision du PTBA :
 
 ```bash
 ./deploy/deployer.sh --donnees
 ```
+
+C'est aussi ce qui charge **l'historique des engagements** (extrait de la
+comptabilité) : un déploiement ordinaire ne l'importe pas, puisqu'il
+n'importe aucun classeur tant que la base n'est pas vide. Le compte
+signataire se règle par `SISEP_AUTEUR_ENGAGEMENTS` dans `.env` — le RSE
+valide ses imports dès l'arrivée, tout autre compte les laisse en brouillon.
+Le détail des options et des cas refusés est au § 8.3 de
+[exploitation.md](exploitation.md).
 
 Les imports rapprochent par code et par identité : ils mettent à jour sans
 dupliquer. Le montant notifié d'une dotation déjà saisie n'est jamais

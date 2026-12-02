@@ -24,6 +24,7 @@ CLASSEURS="docs/SISEP_-_Système_d’Information_et_de_Suivi-Évaluation_du_PHAS
 PTBA="$CLASSEURS/PTBA-2026_Révisé-soumis-DG_17 mars 2026 - v19-05-26.xlsx"
 CONTACTS="$CLASSEURS/PHASAOC -  Contacts des Points Focaux 2026.xlsx"
 PERSONNEL="$CLASSEURS/Situation du personnel en 2026.xlsx"
+ENGAGEMENTS="$CLASSEURS/SISEP - Engagements de jan. 2024 à oct. 2026.xlsx"
 
 etape() { printf '\n\033[1;34m==> %s\033[0m\n' "$1"; }
 echec() { printf '\n\033[1;31mERREUR : %s\033[0m\n' "$1" >&2; exit 1; }
@@ -32,6 +33,24 @@ echec() { printf '\n\033[1;31mERREUR : %s\033[0m\n' "$1" >&2; exit 1; }
 # Mieux vaut échouer ici, avant d'avoir rien construit, qu'au milieu d'une
 # migration.
 [ -f .env ] || echec "Fichier .env absent. Le créer depuis .env.prod.example et le remplir."
+
+# Ce script ne met pas le code à jour : il construit ce qui est dans la copie
+# de travail. Le `git pull` est une étape à part (§ 6 de
+# docs/deploiement-production.md), et l'oublier donne un déploiement qui
+# réussit sans rien changer — symptôme déroutant, puisque tout est vert.
+# D'où ce rappel : on dit quelle révision on déploie, et on refuse de
+# déployer une copie en retard sur son distant.
+if command -v git >/dev/null 2>&1 && git rev-parse --git-dir >/dev/null 2>&1; then
+    etape "Révision déployée"
+    git log -1 --format='%h %ad %s' --date=short || true
+
+    amont=$(git rev-parse --abbrev-ref '@{upstream}' 2>/dev/null || true)
+    if [ -n "$amont" ]; then
+        git fetch --quiet "${amont%%/*}" 2>/dev/null || true
+        retard=$(git rev-list --count "HEAD..$amont" 2>/dev/null || echo 0)
+        [ "$retard" = "0" ] || echec "La copie de travail est en retard de $retard commit(s) sur $amont : lancer « git pull --ff-only » avant de déployer, sinon ce script reconstruit l'ancien code."
+    fi
+fi
 
 # Lit une valeur de .env sans exécuter le fichier. Le sourcer avec bash fait
 # interpréter chaque ligne comme une commande : la première valeur contenant
@@ -115,6 +134,32 @@ if [ "$BASE_VIDE" = "0" ] || [ "$RECHARGER_DONNEES" = "1" ]; then
     $COMPOSE exec -T api php bin/console app:ptba:importer "$PTBA" --annee="$(date +%Y)"
     $COMPOSE exec -T api php bin/console app:points-focaux:importer "$CONTACTS"
     $COMPOSE exec -T api php bin/console app:rh:importer-personnel "$PERSONNEL"
+
+    # L'historique des engagements, en dernier : il désigne des lignes du
+    # PTBA, qui doivent déjà exister.
+    #
+    # Le compte signataire décide du statut des écritures. Celui qui détient
+    # budget.validation_directe (le RSE) les valide dès l'import ; tout autre
+    # compte — l'administrateur compris — les laisse en brouillon, à valider
+    # en lot depuis « Écritures à valider ». D'où SISEP_AUTEUR_ENGAGEMENTS
+    # dans .env : sur deux mille écritures, le choix ne se fait pas au hasard
+    # d'une valeur par défaut.
+    AUTEUR_ENGAGEMENTS=$(valeur_env SISEP_AUTEUR_ENGAGEMENTS)
+    AUTEUR_ENGAGEMENTS=${AUTEUR_ENGAGEMENTS:-$(valeur_env ADMIN_EMAIL)}
+    if [ ! -f "$ENGAGEMENTS" ]; then
+        printf 'Classeur des engagements absent (%s) : import ignoré.\n' "$ENGAGEMENTS"
+    elif [ -z "$AUTEUR_ENGAGEMENTS" ]; then
+        printf 'SISEP_AUTEUR_ENGAGEMENTS et ADMIN_EMAIL vides : import des engagements ignoré.\n'
+    else
+        printf 'Engagements signés par %s\n' "$AUTEUR_ENGAGEMENTS"
+        # --creer-exercices ouvre 2024, absent de SISEP ; --dotations-
+        # reconstituees pose, sur les seuls exercices qui n'ont aucune
+        # dotation (2024 et 2025, dont le PTBA n'a jamais été chargé), une
+        # dotation par ligne égale au net importé. L'exercice courant, doté
+        # depuis son PTBA, n'est jamais touché. Relancer ne duplique rien.
+        $COMPOSE exec -T api php bin/console app:budget:importer-engagements "$ENGAGEMENTS" \
+            --auteur="$AUTEUR_ENGAGEMENTS" --creer-exercices --dotations-reconstituees
+    fi
 else
     etape "Données déjà présentes — chargement ignoré (relancer avec --donnees pour forcer)"
 fi
