@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Command;
 
+use App\Budget\EngagementValidationService;
 use App\Entity\Activite;
 use App\Entity\Dotation;
 use App\Entity\Exercice;
@@ -73,6 +74,7 @@ final class ImporterEngagementsCommand extends Command
         private readonly ExerciceRepository $exercices,
         private readonly DotationRepository $dotations,
         private readonly UtilisateurRepository $utilisateurs,
+        private readonly EngagementValidationService $validation,
         private readonly TokenStorageInterface $tokenStorage,
         private readonly EntityManagerInterface $em,
         #[Autowire('%env(ADMIN_EMAIL)%')] private readonly string $emailAdministrateur = '',
@@ -103,12 +105,27 @@ final class ImporterEngagementsCommand extends Command
             return Command::FAILURE;
         }
 
-        $auteur = $this->auteur($input->getOption('auteur'));
-        if (null === $auteur) {
+        $adresse = \is_string($input->getOption('auteur')) && '' !== $input->getOption('auteur')
+            ? (string) $input->getOption('auteur')
+            : $this->emailAdministrateur;
+        if ('' === $adresse) {
             $io->error('Aucun compte pour signer les écritures : préciser --auteur=adresse ou renseigner ADMIN_EMAIL.');
 
             return Command::FAILURE;
         }
+
+        $auteur = $this->utilisateurs->findOneBy(['email' => $adresse]);
+        if (null === $auteur) {
+            // Une adresse qui ne désigne personne n'est pas la même erreur
+            // qu'une adresse absente : sur un serveur, la seconde vient de
+            // .env et la première d'une faute de frappe. On dit laquelle, et
+            // on montre les comptes existants plutôt que de laisser chercher.
+            $io->error(\sprintf('Aucun compte SISEP à l\'adresse « %s ».', $adresse));
+            $this->afficherComptesPossibles($io);
+
+            return Command::FAILURE;
+        }
+
         // L'import s'appuie sur la sécurité (permissions, portée par
         // structure, validation directe) : en console il n'y a pas de
         // session, on en pose une au nom de l'auteur.
@@ -131,6 +148,12 @@ final class ImporterEngagementsCommand extends Command
 
         $io->section(\sprintf('%d lignes lues dans %s', \count($lecture['lignes']), basename($chemin)));
         $io->text(\sprintf('Écritures au nom de %s%s', $auteur->getEmail(), $simulation ? ' — simulation : tout est rejoué puis annulé' : ''));
+        // Le statut d'arrivée dépend entièrement de ce compte : le dire
+        // avant d'importer, pas après, parce que deux mille brouillons
+        // inattendus se défont écran par écran.
+        $io->text($this->validation->valideDirectement($auteur)
+            ? 'Ce compte détient budget.validation_directe : les écritures seront validées dès l\'import, sous le verrou de la dotation.'
+            : 'Ce compte ne détient pas budget.validation_directe (réservé au RSE) : les écritures arriveront EN BROUILLON, à valider en lot depuis « Écritures à valider ».');
         if ([] !== $lecture['colonnesIgnorees']) {
             $io->text('Colonnes ignorées : '.implode(', ', $lecture['colonnesIgnorees']));
         }
@@ -417,10 +440,25 @@ final class ImporterEngagementsCommand extends Command
         return new UploadedFile($chemin, basename($chemin), null, null, true);
     }
 
-    private function auteur(mixed $adresse): ?Utilisateur
+    /**
+     * Les comptes qui peuvent signer un import, le RSE d'abord : c'est lui
+     * qui valide ses propres écritures, et sur un historique entier la
+     * différence se compte en milliers de brouillons.
+     */
+    private function afficherComptesPossibles(SymfonyStyle $io): void
     {
-        $email = \is_string($adresse) && '' !== $adresse ? $adresse : $this->emailAdministrateur;
+        $comptes = [];
+        foreach ($this->utilisateurs->findBy(['supprimeLe' => null], ['email' => 'ASC']) as $utilisateur) {
+            $comptes[] = [
+                $utilisateur->getEmail(),
+                $this->validation->valideDirectement($utilisateur) ? 'valide ses imports' : 'imports en brouillon',
+            ];
+        }
+        if ([] === $comptes) {
+            return;
+        }
 
-        return '' === $email ? null : $this->utilisateurs->findOneBy(['email' => $email]);
+        $io->text('Comptes existants :');
+        $io->table(['Adresse', 'Statut des écritures importées'], $comptes);
     }
 }
