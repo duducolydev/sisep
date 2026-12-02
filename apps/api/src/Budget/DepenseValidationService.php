@@ -10,6 +10,7 @@ use App\Enum\StatutEcriture;
 use App\Exception\ContrainteBudgetaireException;
 use App\Repository\DepenseRepository;
 use App\Security\PermissionsResolver;
+use App\ValueObject\Montant;
 use Doctrine\DBAL\LockMode;
 use Doctrine\ORM\EntityManagerInterface;
 
@@ -88,6 +89,48 @@ final class DepenseValidationService
         return null;
     }
 
+    /**
+     * Ce que la validation dira de chaque dépense d'un lot, dans l'ordre où
+     * il les traitera et en tenant le cumul par engagement — cf.
+     * EngagementValidationService::motifsDeRefusEnLot() pour le pourquoi du
+     * cumul.
+     *
+     * @param list<Depense> $depenses dans l'ordre où le lot les traitera
+     *
+     * @return array<string, string> uuid => motif, pour les seules dépenses refusées
+     */
+    public function motifsDeRefusEnLot(array $depenses, Utilisateur $validateur): array
+    {
+        $motifs = [];
+        /** @var array<int, Montant> $consomme par engagement : décaissé validé, plus les dépenses du lot déjà retenues */
+        $consomme = [];
+
+        foreach ($depenses as $depense) {
+            $uuid = $depense->getUuid()->toRfc4122();
+            try {
+                $this->controlerAvantVerrou($depense, $validateur);
+            } catch (ContrainteBudgetaireException $e) {
+                $motifs[$uuid] = $e->getMessage();
+
+                continue;
+            }
+
+            $engagement = $depense->getEngagement();
+            $cle = (int) $engagement->getId();
+            $consomme[$cle] ??= $this->depenses->sommeValidee($engagement);
+            $total = $consomme[$cle]->ajouter($depense->getMontant());
+            if ($total->estSuperieurA($engagement->getMontant())) {
+                $motifs[$uuid] = $this->messagePlafond($total, $engagement->getMontant());
+
+                continue;
+            }
+
+            $consomme[$cle] = $total;
+        }
+
+        return $motifs;
+    }
+
     private function controlerAvantVerrou(Depense $depense, Utilisateur $validateur): void
     {
         if (StatutEcriture::BROUILLON !== $depense->getStatut()) {
@@ -114,7 +157,13 @@ final class DepenseValidationService
         $nouveauTotal = $sommeValidee->ajouter($depense->getMontant());
 
         if ($nouveauTotal->estSuperieurA($engagement->getMontant())) {
-            throw new ContrainteBudgetaireException(\sprintf('Le montant décaissé atteindrait %s, au-delà du montant engagé de %s.', $nouveauTotal->formater(), $engagement->getMontant()->formater()));
+            throw new ContrainteBudgetaireException($this->messagePlafond($nouveauTotal, $engagement->getMontant()));
         }
+    }
+
+    /** Un seul endroit pour cette phrase : l'aperçu et le refus doivent dire la même chose. */
+    private function messagePlafond(Montant $total, Montant $engage): string
+    {
+        return \sprintf('Le montant décaissé atteindrait %s, au-delà du montant engagé de %s.', $total->formater(), $engage->formater());
     }
 }

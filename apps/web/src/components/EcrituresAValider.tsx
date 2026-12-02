@@ -29,14 +29,22 @@ interface LigneAValider {
   montant: number
   date: string
   saisiPar: { uuid: string; nomComplet: string }
+  motifRefus: string | null
 }
 
 /**
  * Engagements et dépenses en brouillon, à valider en lot — après un import
- * surtout. Les écritures saisies par la personne connectée sont affichées
- * mais non cochables : le serveur refuserait qu'elle les valide (§ 7.2).
- * Chaque écriture passe les mêmes contrôles que la validation unitaire ;
- * celles qui sont refusées le sont avec leur motif.
+ * surtout.
+ *
+ * Chaque ligne dit d'avance ce que la validation en fera : le serveur rejoue
+ * les contrôles dans l'ordre du lot et renvoie un motif pour celles qu'il
+ * refusera — plafond dépassé, dotation absente, écriture saisie par la
+ * personne connectée (§ 7.2). Elles restent affichées mais non cochables.
+ *
+ * Pourquoi d'avance : l'import d'un historique en laisse régulièrement
+ * quelques dizaines que le plafond refuse. Les découvrir après avoir validé
+ * tout le reste ne dit ni lesquelles ni pourquoi, et oblige à relever une
+ * dotation à l'aveugle.
  */
 export function EcrituresAValider() {
   const peutValiderEngagements = usePeut('budget.engagement.valider')
@@ -67,6 +75,7 @@ export function EcrituresAValider() {
           montant: e.montant,
           date: e.date,
           saisiPar: e.saisiPar,
+          motifRefus: e.motifRefus,
         }))
       : data.depenses.map((d) => ({
           uuid: d.uuid,
@@ -77,8 +86,13 @@ export function EcrituresAValider() {
           montant: d.montant,
           date: d.date,
           saisiPar: d.saisiPar,
+          motifRefus: d.motifRefus,
         }))
-  const eligibles = lignes.filter((l) => valideSesSaisies || l.saisiPar.uuid !== moi?.uuid)
+  // Le serveur a déjà rejoué les contrôles dans l'ordre du lot : une ligne
+  // sans motif passera, les autres non. Inutile de refaire ce raisonnement
+  // ici, il divergerait.
+  const eligibles = lignes.filter((l) => l.motifRefus === null)
+  const bloquees = lignes.length - eligibles.length
   const toutesCochees = eligibles.length > 0 && eligibles.every((l) => selection.has(l.uuid))
 
   function changerOnglet(nouveau: Onglet) {
@@ -132,7 +146,7 @@ export function EcrituresAValider() {
         <div>
           <h2 className="text-lg font-semibold">Écritures à valider</h2>
           <p className="text-sm text-muted">
-            En brouillon, saisies ou importées. Le plafond est contrôlé à la validation ;{' '}
+            En brouillon, saisies ou importées. Chaque ligne annonce ce que la validation en fera ;{' '}
             {valideSesSaisies ? 'vous pouvez valider vos propres saisies.' : 'vos propres saisies sont validées par une autre personne.'}
           </p>
         </div>
@@ -195,12 +209,13 @@ export function EcrituresAValider() {
                 <th className="px-4 py-3 font-semibold">Date</th>
                 <th className="px-4 py-3 text-right font-semibold">Montant</th>
                 <th className="px-4 py-3 font-semibold">Saisi par</th>
+                <th className="px-4 py-3 font-semibold">Validation</th>
               </tr>
             </thead>
             <tbody>
               {lignes.map((l) => {
                 const sienne = l.saisiPar.uuid === moi?.uuid
-                const bloquee = sienne && !valideSesSaisies
+                const bloquee = l.motifRefus !== null
 
                 return (
                   <tr key={l.uuid} className={`border-b border-border last:border-0 ${bloquee ? 'text-muted' : 'hover:bg-hover'}`}>
@@ -210,7 +225,7 @@ export function EcrituresAValider() {
                         aria-label={`Sélectionner ${l.reference}`}
                         checked={selection.has(l.uuid)}
                         disabled={bloquee}
-                        title={bloquee ? 'Saisie par vous : une autre personne la valide.' : undefined}
+                        title={l.motifRefus ?? undefined}
                         onChange={() => basculer(l.uuid)}
                       />
                     </td>
@@ -225,6 +240,13 @@ export function EcrituresAValider() {
                     <td className="chiffres px-4 py-2.5">{formaterDate(l.date)}</td>
                     <td className="chiffres px-4 py-2.5 text-right">{formaterFcfa(l.montant)}</td>
                     <td className="px-4 py-2.5">{sienne ? 'Vous' : l.saisiPar.nomComplet}</td>
+                    <td className="max-w-[20rem] px-4 py-2.5">
+                      {l.motifRefus === null ? (
+                        <span className="text-muted">Prête</span>
+                      ) : (
+                        <span className="text-warn">{l.motifRefus}</span>
+                      )}
+                    </td>
                   </tr>
                 )
               })}
@@ -237,7 +259,7 @@ export function EcrituresAValider() {
         <p className="text-xs text-muted">
           {data.engagements.length >= data.limite || data.depenses.length >= data.limite
             ? `Les ${data.limite} plus anciennes sont affichées : validez-les, les suivantes apparaîtront.`
-            : `${eligibles.length} écriture(s) que vous pouvez valider.`}
+            : `${eligibles.length} écriture(s) prête(s)${bloquees > 0 ? `, ${bloquees} bloquée(s) — voir la colonne « Validation »` : ''}.`}
         </p>
         <Bouton icone={<IconeValider />} disabled={enCours || selection.size === 0} onClick={() => void valider()}>
           {enCours ? 'Validation…' : `Valider la sélection (${selection.size})`}

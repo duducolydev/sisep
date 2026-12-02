@@ -121,7 +121,17 @@ final class ImportBudgetHttpTest extends WebTestCase
             $this->connecter($client, 'coord@example.test');
             $client->request('GET', '/api/v1/budget/a-valider');
             self::assertResponseIsSuccessful();
-            self::assertCount(4, $this->corps($client)['engagements']);
+            $aValider = $this->corps($client)['engagements'];
+            self::assertCount(4, $aValider);
+
+            // L'écran annonce d'avance ce que le lot dira, mot pour mot :
+            // inutile d'essayer pour l'apprendre.
+            $motifs = array_column($aValider, 'motifRefus', 'reference');
+            self::assertNull($motifs['BC-1']);
+            self::assertNull($motifs['BC-4']);
+            self::assertStringContainsString('au-delà de la dotation', (string) $motifs['BC-2']);
+            self::assertStringContainsString('Aucune dotation', (string) $motifs['BC-3']);
+
             $client->request('POST', '/api/v1/engagements/valider-lot', server: ['CONTENT_TYPE' => 'application/json'], content: json_encode(['engagements' => $uuids], \JSON_THROW_ON_ERROR));
             self::assertResponseIsSuccessful();
             $lot = $this->corps($client);
@@ -130,6 +140,8 @@ final class ImportBudgetHttpTest extends WebTestCase
             $refus = array_column($lot['refus'], 'motif', 'reference');
             self::assertStringContainsString('au-delà de la dotation', $refus['BC-2']);
             self::assertStringContainsString('Aucune dotation', $refus['BC-3'], 'La ligne sans dotation attend sa dotation pour être validée.');
+            self::assertSame($motifs['BC-2'], $refus['BC-2'], 'Le motif annoncé est celui du refus, pas une approximation.');
+            self::assertSame($motifs['BC-3'], $refus['BC-3']);
         } finally {
             $this->rollback();
         }

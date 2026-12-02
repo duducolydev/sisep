@@ -49,6 +49,13 @@ export interface EngagementAValider {
   /** Libellé de la ligne budgétaire (ou de l'activité si elle n'en a pas). */
   ligne: string
   saisiPar: { uuid: string; nomComplet: string }
+  /**
+   * Ce que la validation refusera, annoncé d'avance : plafond dépassé,
+   * dotation absente, écriture saisie par la personne connectée. Null quand
+   * la ligne passera. Simulé dans l'ordre d'affichage, qui est celui du lot
+   * — le contrôle qui fait foi reste celui du serveur à la validation.
+   */
+  motifRefus: string | null
 }
 
 export interface DepenseAValider {
@@ -60,6 +67,8 @@ export interface DepenseAValider {
   activite: { uuid: string; code: string }
   ligne: string
   saisiPar: { uuid: string; nomComplet: string }
+  /** Cf. EngagementAValider.motifRefus. */
+  motifRefus: string | null
 }
 
 export const ecrituresAValiderQueryOptions = (actif: boolean) =>

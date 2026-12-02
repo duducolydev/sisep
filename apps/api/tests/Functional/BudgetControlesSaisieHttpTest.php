@@ -226,6 +226,44 @@ final class BudgetControlesSaisieHttpTest extends WebTestCase
         self::assertSame(422, $this->poster("/api/v1/dotations/{$dotation}/reviser", ['montant' => 2_400, 'motif' => 'x', 'q2' => -1])[0]);
     }
 
+    /**
+     * L'écran « Écritures à valider » annonce ce que le lot fera de chaque
+     * ligne. Le cumul est ce qui compte : trois engagements de 400 000
+     * tiennent chacun sous une dotation d'un million, mais pas ensemble.
+     * Un contrôle ligne à ligne les dirait tous les trois valides et
+     * mentirait sur le troisième.
+     */
+    public function testLEcranAnnonceCeQueLeLotRefusera(): void
+    {
+        $this->connecter('gestion');
+        $this->dotation(['activite' => $this->sansLigne], 1_000_000);
+        foreach ([400_000, 400_000, 400_000] as $montant) {
+            $this->engagement(['activite' => $this->sansLigne], $montant);
+        }
+        // Une ligne sans dotation du tout : refusée pour une autre raison.
+        $this->dotation(['sousActivite' => $this->ligne1], 10);
+        $this->engagement(['sousActivite' => $this->ligne2], 5_000);
+
+        $this->connecter('coord');
+        $this->client->request('GET', '/api/v1/budget/a-valider');
+        self::assertResponseIsSuccessful();
+        $engagements = json_decode((string) $this->client->getResponse()->getContent(), true, flags: \JSON_THROW_ON_ERROR)['engagements'];
+
+        $motifs = array_column($engagements, 'motifRefus');
+        self::assertNull($motifs[0]);
+        self::assertNull($motifs[1]);
+        self::assertStringContainsString('au-delà de la dotation notifiée', (string) $motifs[2], 'Le troisième fait déborder le cumul.');
+        self::assertStringContainsString('Aucune dotation', (string) $motifs[3]);
+
+        // Et le lot fait exactement ce qui était annoncé.
+        $uuids = array_column($engagements, 'uuid');
+        [$statut, $lot] = $this->poster('/api/v1/engagements/valider-lot', ['engagements' => $uuids]);
+        self::assertSame(200, $statut);
+        self::assertSame(2, $lot['validees']);
+        self::assertCount(2, $lot['refus']);
+        self::assertSame($motifs[2], $lot['refus'][0]['motif'], 'Mot pour mot : un aperçu qui paraphrase ne sert à rien.');
+    }
+
     public function testLePlafondResteLeNotifieQuelQueSoitLeCopil(): void
     {
         $this->connecter('gestion');

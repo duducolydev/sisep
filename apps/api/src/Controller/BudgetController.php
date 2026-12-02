@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace App\Controller;
 
+use App\Budget\DepenseValidationService;
+use App\Budget\EngagementValidationService;
 use App\Entity\Depense;
 use App\Entity\Engagement;
 use App\Entity\SousActivite;
@@ -42,6 +44,8 @@ final class BudgetController
         private readonly BudgetExecutionReader $reader,
         private readonly EngagementRepository $engagements,
         private readonly DepenseRepository $depenses,
+        private readonly EngagementValidationService $validationEngagements,
+        private readonly DepenseValidationService $validationDepenses,
         private readonly Security $security,
         private readonly PermissionsResolver $permissionsResolver,
     ) {
@@ -66,17 +70,32 @@ final class BudgetController
             throw new AccessDeniedException();
         }
 
+        // Ce que la validation dira de chaque écriture, annoncé ici plutôt
+        // que découvert après une tentative : l'import d'un historique en
+        // laisse régulièrement quelques dizaines que le plafond refuse, et
+        // sans le motif en regard on ne sait pas lesquelles ni pourquoi.
+        // Simulé dans l'ordre d'affichage, qui est celui du lot.
+        $listeEngagements = $engagements ? $this->engagements->brouillons(self::LIMITE_A_VALIDER) : [];
+        $listeDepenses = $depenses ? $this->depenses->brouillons(self::LIMITE_A_VALIDER) : [];
+        $motifsEngagements = $this->validationEngagements->motifsDeRefusEnLot($listeEngagements, $utilisateur);
+        $motifsDepenses = $this->validationDepenses->motifsDeRefusEnLot($listeDepenses, $utilisateur);
+
         return new JsonResponse([
             'limite' => self::LIMITE_A_VALIDER,
-            'engagements' => $engagements ? array_map($this->engagement(...), $this->engagements->brouillons(self::LIMITE_A_VALIDER)) : [],
-            'depenses' => $depenses ? array_map($this->depense(...), $this->depenses->brouillons(self::LIMITE_A_VALIDER)) : [],
+            'engagements' => array_map(fn (Engagement $e) => $this->engagement($e, $motifsEngagements), $listeEngagements),
+            'depenses' => array_map(fn (Depense $d) => $this->depense($d, $motifsDepenses), $listeDepenses),
         ]);
     }
 
-    /** @return array<string, mixed> */
-    private function engagement(Engagement $e): array
+    /**
+     * @param array<string, string> $motifs uuid => motif de refus annoncé
+     *
+     * @return array<string, mixed>
+     */
+    private function engagement(Engagement $e, array $motifs): array
     {
         return [
+            'motifRefus' => $motifs[$e->getUuid()->toRfc4122()] ?? null,
             'uuid' => $e->getUuid()->toRfc4122(),
             'reference' => $e->getReferenceMarche(),
             'nature' => $e->getNature()->value,
@@ -88,12 +107,17 @@ final class BudgetController
         ];
     }
 
-    /** @return array<string, mixed> */
-    private function depense(Depense $d): array
+    /**
+     * @param array<string, string> $motifs uuid => motif de refus annoncé
+     *
+     * @return array<string, mixed>
+     */
+    private function depense(Depense $d, array $motifs): array
     {
         $engagement = $d->getEngagement();
 
         return [
+            'motifRefus' => $motifs[$d->getUuid()->toRfc4122()] ?? null,
             'uuid' => $d->getUuid()->toRfc4122(),
             'referencePaiement' => $d->getReferencePaiement(),
             'montant' => $d->getMontant()->versFcfa(),

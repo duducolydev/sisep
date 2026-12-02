@@ -12,6 +12,7 @@ use App\Exception\ContrainteBudgetaireException;
 use App\Repository\DotationRepository;
 use App\Repository\EngagementRepository;
 use App\Security\PermissionsResolver;
+use App\ValueObject\Montant;
 use Doctrine\DBAL\LockMode;
 use Doctrine\ORM\EntityManagerInterface;
 
@@ -101,6 +102,56 @@ final class EngagementValidationService
         return null;
     }
 
+    /**
+     * Ce que la validation dira de chaque écriture d'un lot, sans verrou ni
+     * écriture — pour l'annoncer à l'écran plutôt que de le faire découvrir
+     * après une tentative.
+     *
+     * Les contrôles sont rejoués **dans l'ordre du lot**, en tenant le
+     * cumul par dotation. C'est tout l'intérêt : prises une à une, douze
+     * écritures tiennent chacune sous la dotation ; ensemble, les dernières
+     * la dépassent. motifDeRefus() appelé ligne à ligne ne le verrait pas,
+     * et annoncerait un lot qui passe là où il sera refusé.
+     *
+     * Le contrôle qui fait foi reste celui de valider(), sous verrou : entre
+     * cet aperçu et le clic, une autre validation peut passer.
+     *
+     * @param list<Engagement> $engagements dans l'ordre où le lot les traitera
+     *
+     * @return array<string, string> uuid => motif, pour les seules écritures refusées
+     */
+    public function motifsDeRefusEnLot(array $engagements, Utilisateur $validateur): array
+    {
+        $motifs = [];
+        /** @var array<int, Montant> $consomme par dotation : validé en base, plus les écritures du lot déjà retenues */
+        $consomme = [];
+
+        foreach ($engagements as $engagement) {
+            $uuid = $engagement->getUuid()->toRfc4122();
+            try {
+                $this->controlerAvantVerrou($engagement, $validateur);
+                $dotation = $this->dotation($engagement);
+            } catch (ContrainteBudgetaireException $e) {
+                $motifs[$uuid] = $e->getMessage();
+
+                continue;
+            }
+
+            $cle = (int) $dotation->getId();
+            $consomme[$cle] ??= $this->engagements->sommeValidee($engagement->getCible(), $engagement->getExercice());
+            $total = $consomme[$cle]->ajouter($engagement->getMontant());
+            if ($total->estSuperieurA($dotation->getMontant())) {
+                $motifs[$uuid] = $this->messagePlafond($total, $dotation->getMontant());
+
+                continue;
+            }
+
+            $consomme[$cle] = $total;
+        }
+
+        return $motifs;
+    }
+
     private function controlerAvantVerrou(Engagement $engagement, Utilisateur $validateur): void
     {
         if (StatutEcriture::BROUILLON !== $engagement->getStatut()) {
@@ -132,7 +183,13 @@ final class EngagementValidationService
         $nouveauTotal = $sommeValidee->ajouter($engagement->getMontant());
 
         if ($nouveauTotal->estSuperieurA($dotation->getMontant())) {
-            throw new ContrainteBudgetaireException(\sprintf('Le montant engagé atteindrait %s, au-delà de la dotation notifiée de %s.', $nouveauTotal->formater(), $dotation->getMontant()->formater()));
+            throw new ContrainteBudgetaireException($this->messagePlafond($nouveauTotal, $dotation->getMontant()));
         }
+    }
+
+    /** Un seul endroit pour cette phrase : l'aperçu et le refus doivent dire la même chose. */
+    private function messagePlafond(Montant $total, Montant $dotation): string
+    {
+        return \sprintf('Le montant engagé atteindrait %s, au-delà de la dotation notifiée de %s.', $total->formater(), $dotation->formater());
     }
 }
