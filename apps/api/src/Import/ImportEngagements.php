@@ -62,7 +62,7 @@ use Symfony\Component\Security\Core\Exception\AccessDeniedException;
  * Un engagement déjà présent n'est pas modifié par un nouvel import — il se
  * corrige ou s'annule dans SISEP, où chaque changement est journalisé.
  */
-final class ImportEngagements implements DefinitionImport
+final class ImportEngagements implements DefinitionImport, ModeleFideleAuSource
 {
     /**
      * Verrous posés sur les dotations pendant l'application d'un import, et
@@ -98,6 +98,11 @@ final class ImportEngagements implements DefinitionImport
         return 'budget.engagement.saisir';
     }
 
+    public function fichierSource(): string
+    {
+        return 'SISEP - Engagements de jan. 2024 à oct. 2026.xlsx (extrait de la comptabilité de l\'ANSD)';
+    }
+
     public function colonnes(): array
     {
         return [
@@ -109,18 +114,20 @@ final class ImportEngagements implements DefinitionImport
             new ColonneImport('sousComposante', 'Sous-composante', false, 'Repris du classeur de la comptabilité, pour information.', '12 - Statistiques démographiques et socio-économiques', largeur: 30),
             new ColonneImport('activiteComptable', 'Activité', false, 'Reprise du classeur de la comptabilité, pour information.', '121 - Recensements de la population', ['Activité comptable'], largeur: 30),
             new ColonneImport('code', 'Code', false, 'Code comptable à cinq chiffres de la ligne (colonne « Code » de l\'extrait). Il suffit à rattacher l\'engagement : la colonne « Ligne » n\'est alors lue que pour départager deux lignes d\'un même code.', '41116', ['Code comptable', 'Code budgétaire', 'Code opération'], largeur: 10),
-            new ColonneImport('ligne', 'Ligne budgétaire', true, 'Sans code comptable : activité du PTBA et sa ligne, telles que dans la liste (code, puis libellé de la ligne). Le code seul suffit pour une activité sans ligne. Avec un code comptable : le libellé de la ligne tel que l\'écrit la comptabilité.', '3.1.2 — Ressources Numériques pour le SSN (RNSSN)', ['Ligne', 'Ligne PTBA', 'Activité PTBA', 'Code activité'], 'lignesBudgetaires', largeur: 48),
-            // « Oppération » : la coquille de l'extrait de la comptabilité
-            // est reconnue telle quelle. Sans elle, l'objet de chaque
-            // écriture — la seule chose qui la décrit, faute de référence de
-            // marché — serait perdu à l'import.
-            new ColonneImport('observations', 'Opération', false, 'Objet de l\'engagement, tel qu\'il figure au journal de la comptabilité.', 'Acquisition de 20 tablettes', ['Oppération', 'Objet', 'Libellé', 'Commentaire', 'Observations'], largeur: 48),
-            new ColonneImport('dateOperation', 'Date de l\'opération', false, 'JJ/MM/AAAA. Utilisée comme date d\'engagement si celle-ci est vide.', '15/03/2026', ['Date de l\'oppération'], date: true, largeur: 14),
+            new ColonneImport('ligne', 'Ligne', true, 'Sans code comptable : activité du PTBA et sa ligne, telles que dans la liste (code, puis libellé de la ligne). Le code seul suffit pour une activité sans ligne. Avec un code comptable : le libellé de la ligne tel que l\'écrit la comptabilité.', '3.1.2 — Ressources Numériques pour le SSN (RNSSN)', ['Ligne budgétaire', 'Ligne PTBA', 'Activité PTBA', 'Code activité'], 'lignesBudgetaires', largeur: 48),
+            // « Oppération » : la coquille de l'extrait est reprise telle
+            // quelle, pour que le modèle et la source se superposent sans
+            // qu'on ait à les comparer colonne par colonne. L'orthographe
+            // correcte reste reconnue à la lecture. Sans cette colonne,
+            // l'objet de chaque écriture — la seule chose qui la décrit,
+            // faute de référence de marché — serait perdu à l'import.
+            new ColonneImport('observations', 'Oppération', false, 'Objet de l\'engagement, tel qu\'il figure au journal de la comptabilité.', 'Acquisition de 20 tablettes', ['Opération', 'Objet', 'Libellé', 'Commentaire', 'Observations'], largeur: 48),
+            new ColonneImport('dateOperation', 'Date de l\'oppération', false, 'JJ/MM/AAAA. Utilisée comme date d\'engagement si celle-ci est vide.', '15/03/2026', ['Date de l\'opération'], date: true, largeur: 14),
             new ColonneImport('exercice', 'Exercice', false, 'Année budgétaire. À défaut, celle de la date d\'engagement.', '2026', ['Année'], largeur: 10),
             new ColonneImport('nature', 'Nature', true, 'Nature de l\'engagement, telle que dans la liste.', 'Fournitures', ['Nature de la dépense', 'Type'], 'natures', largeur: 30),
             new ColonneImport('montant', 'Montant (FCFA)', true, 'Montant en FCFA, sans décimales. Un montant négatif efface la ligne positive de même code, même exercice et même montant : les deux sont alors écartées.', '12500000', ['Montant', 'Montant engagé'], largeur: 16),
             new ColonneImport('date', 'Date d\'engagement', true, 'JJ/MM/AAAA.', '15/03/2026', ['Date', 'Date engagement'], date: true, largeur: 14),
-            new ColonneImport('reference', 'Référence marché', false, 'N° d\'engagement, de bon de commande ou de marché — unique dans l\'exercice, s\'il existe. Les dépenses s\'y rattachent par cette référence ; sans elle, elles se saisissent depuis l\'engagement.', 'BC-2026-014', ['Référence', 'N° engagement', 'Numéro', 'Référence engagement', 'Référence marché', 'N° marché', 'Engagement : Référence marché (optionnel)'], largeur: 20),
+            new ColonneImport('reference', 'Engagement : Référence marché (optionnel)', false, 'N° d\'engagement, de bon de commande ou de marché — unique dans l\'exercice, s\'il existe. Les dépenses s\'y rattachent par cette référence ; sans elle, elles se saisissent depuis l\'engagement.', 'BC-2026-014', ['Référence', 'Référence marché', 'N° engagement', 'Numéro', 'Référence engagement', 'N° marché'], largeur: 32),
         ];
     }
 

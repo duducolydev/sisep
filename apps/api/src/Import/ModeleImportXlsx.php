@@ -30,9 +30,16 @@ final class ModeleImportXlsx
         $colonnes = $definition->colonnes();
         $listes = $this->ecrireListes($classeur, $definition->listes());
 
+        // Un modèle qui reproduit un fichier source le reproduit jusqu'aux
+        // en-têtes : pas d'astérisque ajouté, sans quoi la ligne de titres
+        // ne se superpose plus à celle du fichier qu'on y colle. Ce que les
+        // colonnes obligatoires deviennent alors se lit dans la feuille
+        // « Instructions ».
+        $marquerObligatoires = !$definition instanceof ModeleFideleAuSource;
+
         foreach ($colonnes as $index => $colonne) {
             $lettre = Coordinate::stringFromColumnIndex($index + 1);
-            $donnees->setCellValue("{$lettre}1", $colonne->entete.($colonne->obligatoire ? ' *' : ''));
+            $donnees->setCellValue("{$lettre}1", $colonne->entete.($marquerObligatoires && $colonne->obligatoire ? ' *' : ''));
             $donnees->getColumnDimension($lettre)->setWidth($colonne->largeur);
 
             $plage = \sprintf('%s2:%s%d', $lettre, $lettre, self::LIGNES_PREPAREES + 1);
@@ -105,9 +112,12 @@ final class ModeleImportXlsx
 
         $feuille->setCellValue('A1', 'Import — '.$definition->titre());
         $feuille->getStyle('A1')->getFont()->setBold(true)->setSize(14);
+        $fidele = $definition instanceof ModeleFideleAuSource;
         $feuille->fromArray([
-            ['Remplissez la feuille « Données », une ligne par enregistrement, sans modifier la ligne d\'en-tête. Les colonnes marquées * sont obligatoires.'],
-            ['Formats acceptés à l\'import : ce modèle (.xlsx), .xls ou .csv (séparateur ; ou ,), 5 Mo et 2 000 lignes au plus.'],
+            [$fidele
+                ? \sprintf('Remplissez la feuille « Données », une ligne par engagement, sans modifier la ligne d\'en-tête. Elle reprend exactement celle de %s : un export de la comptabilité se colle tel quel sous les titres. Les colonnes obligatoires sont marquées « Oui » ci-dessous.', $definition->fichierSource())
+                : 'Remplissez la feuille « Données », une ligne par enregistrement, sans modifier la ligne d\'en-tête. Les colonnes marquées * sont obligatoires.'],
+            [\sprintf('Formats acceptés à l\'import : ce modèle (.xlsx), .xls ou .csv (séparateur ; ou ,), %d Mo et %s lignes au plus.', LecteurFichierImport::TAILLE_MAX_OCTETS / 1024 / 1024, number_format(LecteurFichierImport::LIGNES_MAX, 0, ',', ' '))],
             ['Doublons : une ligne qui répète une ligne précédente du fichier est ignorée ; un enregistrement déjà présent est ignoré, ou mis à jour si vous le demandez à l\'import.'],
             ['Un aperçu détaille chaque ligne avant tout enregistrement : rien n\'est écrit tant que vous ne confirmez pas.'],
         ], null, 'A2');
