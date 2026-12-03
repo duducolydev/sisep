@@ -212,7 +212,7 @@ export function Budget() {
                   <span className="text-muted">Budget notifié</span>
                   <span className="chiffres font-semibold">{c.notifie === null ? '—' : formaterFcfa(c.notifie)}</span>
                 </p>
-                <BarreExecution notifie={c.notifie} engage={c.engage} depense={c.depense} nommerLeDepense />
+                <BarreExecution notifie={c.notifie} engage={c.engage} depense={c.depense} />
               </div>
             </button>
           ))}

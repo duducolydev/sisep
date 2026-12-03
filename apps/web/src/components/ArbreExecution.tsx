@@ -80,25 +80,30 @@ export function ArbreExecution({ composantes, tauxAttendu, toutDeplie = false, a
   return (
     <div role="tree" aria-label="Arbre d'exécution du projet">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+        {/* La barre se lit sur le montant notifié de la ligne : chaque part en est une fraction. */}
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted">
-          <span className="flex items-center gap-1.5">
+          <span className="mr-1 font-semibold">Sur le notifié :</span>
+          <span className="flex items-center gap-1.5" title="Dépenses validées.">
             <span className="inline-block h-2.5 w-2.5 rounded-sm bg-accent" aria-hidden="true" />
             Dépensé
           </span>
-          <span className="flex items-center gap-1.5">
+          <span className="flex items-center gap-1.5" title="Engagements validés qui n'ont pas encore donné lieu à un décaissement.">
             <span className="inline-block h-2.5 w-2.5 rounded-sm bg-accent-clair" aria-hidden="true" />
             Engagé non décaissé
           </span>
-          <span className="flex items-center gap-1.5">
+          <span className="flex items-center gap-1.5" title="Notifié moins engagé : ce qui reste à engager.">
             <span className="inline-block h-2.5 w-2.5 rounded-sm bg-track" aria-hidden="true" />
             Disponible
           </span>
-          <span className="flex items-center gap-1.5">
+          <span className="flex items-center gap-1.5" title="Moyenne des progressions des étapes — avancement physique, sans rapport avec le budget.">
             <span className="inline-block h-2.5 w-2.5 rounded-sm bg-success" aria-hidden="true" />
             Progression des étapes
           </span>
           {tauxAttendu !== null && tauxAttendu !== undefined && (
-            <span className="flex items-center gap-1.5">
+            <span
+              className="flex items-center gap-1.5"
+              title="Part de l'exercice écoulée à ce jour. Repère de calendrier, pas un objectif de dépense."
+            >
               <span className="inline-block h-2.5 w-px bg-bad" aria-hidden="true" />
               Rythme attendu ({formaterTaux(tauxAttendu)})
             </span>
