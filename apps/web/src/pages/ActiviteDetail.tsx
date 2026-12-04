@@ -469,6 +469,8 @@ interface ListeEngagementsProps {
   onAnnulerValidee?: (ecriture: EcritureAAnnuler) => void
 }
 
+type FiltreEngagement = 'a_valider' | 'valides' | 'autres' | 'tous'
+
 function ListeEngagements({
   engagements,
   peutValiderEngagement,
@@ -479,110 +481,170 @@ function ListeEngagements({
   onSaisirDepense,
   onAnnulerValidee,
 }: ListeEngagementsProps) {
+  const brouillons = engagements.filter((e) => e.statut === 'brouillon')
+  const valides = engagements.filter((e) => e.statut === 'valide')
+  const autres = engagements.filter((e) => e.statut !== 'brouillon' && e.statut !== 'valide')
+  const [filtre, setFiltre] = useState<FiltreEngagement>(() =>
+    brouillons.length > 0 ? 'a_valider' : valides.length > 0 ? 'valides' : 'autres',
+  )
+  const comptes: Record<FiltreEngagement, number> = {
+    a_valider: brouillons.length,
+    valides: valides.length,
+    autres: autres.length,
+    tous: engagements.length,
+  }
+  const filtreActif = comptes[filtre] > 0 ? filtre : valides.length > 0 ? 'valides' : brouillons.length > 0 ? 'a_valider' : 'autres'
+  const engagementsAffiches =
+    filtreActif === 'a_valider' ? brouillons : filtreActif === 'valides' ? valides : filtreActif === 'autres' ? autres : engagements
+
   return (
-    <ul className="flex flex-col gap-3">
-      {engagements.map((e) => (
-        <li key={e.uuid} className="rounded-[var(--radius-carte)] bg-surface px-4 py-3 shadow-[var(--shadow-carte)]">
-          <div className="flex items-center justify-between">
-            <span>
-              {e.referenceMarche ?? 'Sans référence'} · {LIBELLES_NATURE_ENGAGEMENT[e.nature] ?? e.nature}
-            </span>
-            <span className="chiffres">{formaterFcfa(e.montant)}</span>
-          </div>
-          <div className="mt-1 flex items-center justify-between">
-            <p className="text-sm text-muted">
-              Engagé le {formaterDate(e.dateEngagement)} · <Pastille statut={e.statut} />
-            </p>
-            <div className="flex gap-1.5">
-              {e.statut === 'brouillon' && peutValiderEngagement && (
-                <Bouton
-                  variante="discret"
-                  taille="mini"
-                  icone={<IconeValider />}
-                  disabled={actionEnCours === `valider-${e.uuid}`}
-                  onClick={() => executerAction(`valider-${e.uuid}`, () => validerEngagement(e.uuid))}
-                >
-                  Valider
-                </Bouton>
+    <details className="rounded-[var(--radius-controle)] bg-nested px-3 py-2">
+      <summary className="cursor-pointer text-sm">
+        <span className="font-semibold">Engagements</span>
+        {' · '}
+        <span className="chiffres text-muted">{engagements.length}</span>
+        {' — '}
+        <span className="text-xs text-muted">
+          {brouillons.length > 0 && `${brouillons.length} à valider`}
+          {brouillons.length > 0 && valides.length > 0 && ' · '}
+          {valides.length > 0 && `${valides.length} validé${valides.length > 1 ? 's' : ''}`}
+          {autres.length > 0 && ` · ${autres.length} autre${autres.length > 1 ? 's' : ''}`}
+        </span>
+      </summary>
+      <div className="mt-3">
+        <nav aria-label="Filtrer les engagements" className="mb-3 flex flex-wrap gap-2">
+          {([
+            ['a_valider', 'À valider'],
+            ['valides', 'Validés'],
+            ['autres', 'Autres statuts'],
+            ['tous', 'Tous'],
+          ] as const).map(([valeur, libelle]) => (
+            <button
+              key={valeur}
+              type="button"
+              aria-pressed={filtreActif === valeur}
+              disabled={comptes[valeur] === 0}
+              onClick={() => setFiltre(valeur)}
+              className={`rounded-full border px-3 py-1 text-xs ${
+                filtreActif === valeur ? 'border-accent bg-accent text-white' : 'border-border bg-surface text-text'
+              } disabled:cursor-not-allowed disabled:opacity-50`}
+            >
+              {libelle} <span className="chiffres">({comptes[valeur]})</span>
+            </button>
+          ))}
+        </nav>
+        <ul className="flex flex-col gap-2">
+          {engagementsAffiches.map((e) => (
+            <li key={e.uuid} className="rounded-[var(--radius-carte)] bg-surface px-3 py-2 shadow-[var(--shadow-carte)]">
+              <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
+                <span>
+                  {e.referenceMarche ?? 'Sans référence'} · {LIBELLES_NATURE_ENGAGEMENT[e.nature] ?? e.nature}
+                </span>
+                <span className="chiffres">{formaterFcfa(e.montant)}</span>
+              </div>
+              <div className="mt-1 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                <p className="text-sm text-muted">
+                  Engagé le {formaterDate(e.dateEngagement)} · <Pastille statut={e.statut} />
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {e.statut === 'brouillon' && peutValiderEngagement && (
+                    <Bouton
+                      variante="discret"
+                      taille="mini"
+                      icone={<IconeValider />}
+                      disabled={actionEnCours === `valider-${e.uuid}`}
+                      onClick={() => executerAction(`valider-${e.uuid}`, () => validerEngagement(e.uuid))}
+                    >
+                      Valider
+                    </Bouton>
+                  )}
+                  {e.statut === 'brouillon' && peutValiderEngagement && (
+                    <Bouton
+                      variante="danger"
+                      taille="mini"
+                      icone={<IconeAnnuler />}
+                      disabled={actionEnCours === `annuler-${e.uuid}`}
+                      onClick={() => executerAction(`annuler-${e.uuid}`, () => annulerEngagement(e.uuid))}
+                    >
+                      Annuler
+                    </Bouton>
+                  )}
+                  {e.statut === 'valide' && peutSaisirDepense && (
+                    <Bouton variante="discret" taille="mini" icone={<IconeDepense />} onClick={() => onSaisirDepense(e.uuid)}>
+                      Saisir une dépense
+                    </Bouton>
+                  )}
+                  {e.statut === 'valide' && onAnnulerValidee && (
+                    <Bouton
+                      variante="discret"
+                      taille="mini"
+                      icone={<IconeAnnuler />}
+                      onClick={() => onAnnulerValidee({ type: 'engagement', uuid: e.uuid, montant: e.montant, reference: e.referenceMarche })}
+                    >
+                      Annuler pour corriger
+                    </Bouton>
+                  )}
+                </div>
+              </div>
+              {(e.motifAnnulation || e.depenses.length > 0) && (
+                <details className="mt-2 border-t border-border pt-2 text-sm">
+                  <summary className="cursor-pointer text-xs text-accent">
+                    Détails et dépenses ({e.depenses.length})
+                  </summary>
+                  {e.motifAnnulation && <p className="mt-2 text-xs text-muted">Motif de l'annulation : {e.motifAnnulation}</p>}
+                  {e.depenses.length > 0 && (
+                    <ul className="mt-2 ml-2 flex flex-col gap-2 border-l border-border pl-3">
+                      {e.depenses.map((d) => (
+                        <li key={d.uuid} className="flex flex-wrap items-center justify-between gap-2 text-sm">
+                          <span>
+                            {d.referencePaiement ?? 'Dépense'} — {formaterDate(d.dateDepense)} · <Pastille statut={d.statut} />
+                            {d.motifAnnulation && <span className="block text-xs text-muted">Motif de l'annulation : {d.motifAnnulation}</span>}
+                          </span>
+                          <span className="flex flex-wrap items-center gap-2">
+                            <span className="chiffres">{formaterFcfa(d.montant)}</span>
+                            {d.statut === 'brouillon' && peutValiderDepense && (
+                              <Bouton
+                                variante="discret"
+                                taille="mini"
+                                icone={<IconeValider />}
+                                disabled={actionEnCours === `valider-dep-${d.uuid}`}
+                                onClick={() => executerAction(`valider-dep-${d.uuid}`, () => validerDepense(d.uuid))}
+                              >
+                                Valider
+                              </Bouton>
+                            )}
+                            {d.statut === 'brouillon' && peutValiderDepense && (
+                              <Bouton
+                                variante="discret"
+                                taille="mini"
+                                icone={<IconeAnnuler />}
+                                disabled={actionEnCours === `annuler-dep-${d.uuid}`}
+                                onClick={() => executerAction(`annuler-dep-${d.uuid}`, () => annulerDepense(d.uuid))}
+                              >
+                                Annuler
+                              </Bouton>
+                            )}
+                            {d.statut === 'valide' && onAnnulerValidee && (
+                              <Bouton
+                                variante="discret"
+                                taille="mini"
+                                icone={<IconeAnnuler />}
+                                onClick={() => onAnnulerValidee({ type: 'depense', uuid: d.uuid, montant: d.montant, reference: d.referencePaiement })}
+                              >
+                                Annuler pour corriger
+                              </Bouton>
+                            )}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </details>
               )}
-              {e.statut === 'brouillon' && peutValiderEngagement && (
-                <Bouton
-                  variante="danger"
-                  taille="mini"
-                  icone={<IconeAnnuler />}
-                  disabled={actionEnCours === `annuler-${e.uuid}`}
-                  onClick={() => executerAction(`annuler-${e.uuid}`, () => annulerEngagement(e.uuid))}
-                >
-                  Annuler
-                </Bouton>
-              )}
-              {e.statut === 'valide' && peutSaisirDepense && (
-                <Bouton variante="discret" taille="mini" icone={<IconeDepense />} onClick={() => onSaisirDepense(e.uuid)}>
-                  Saisir une dépense
-                </Bouton>
-              )}
-              {e.statut === 'valide' && onAnnulerValidee && (
-                <Bouton
-                  variante="discret"
-                  taille="mini"
-                  icone={<IconeAnnuler />}
-                  onClick={() => onAnnulerValidee({ type: 'engagement', uuid: e.uuid, montant: e.montant, reference: e.referenceMarche })}
-                >
-                  Annuler pour corriger
-                </Bouton>
-              )}
-            </div>
-          </div>
-          {e.motifAnnulation && <p className="mt-1 text-xs text-muted">Motif de l'annulation : {e.motifAnnulation}</p>}
-          {e.depenses.length > 0 && (
-            <ul className="mt-2 ml-4 flex flex-col gap-1 border-l border-border pl-3">
-              {e.depenses.map((d) => (
-                <li key={d.uuid} className="flex items-center justify-between gap-3 text-sm">
-                  <span>
-                    {d.referencePaiement ?? 'Dépense'} — {formaterDate(d.dateDepense)} · <Pastille statut={d.statut} />
-                    {d.motifAnnulation && <span className="block text-xs text-muted">Motif de l'annulation : {d.motifAnnulation}</span>}
-                  </span>
-                  <span className="flex items-center gap-2">
-                    <span className="chiffres">{formaterFcfa(d.montant)}</span>
-                    {d.statut === 'brouillon' && peutValiderDepense && (
-                      <Bouton
-                        variante="discret"
-                        taille="mini"
-                        icone={<IconeValider />}
-                        disabled={actionEnCours === `valider-dep-${d.uuid}`}
-                        onClick={() => executerAction(`valider-dep-${d.uuid}`, () => validerDepense(d.uuid))}
-                      >
-                        Valider
-                      </Bouton>
-                    )}
-                    {d.statut === 'brouillon' && peutValiderDepense && (
-                      <Bouton
-                        variante="discret"
-                        taille="mini"
-                        icone={<IconeAnnuler />}
-                        disabled={actionEnCours === `annuler-dep-${d.uuid}`}
-                        onClick={() => executerAction(`annuler-dep-${d.uuid}`, () => annulerDepense(d.uuid))}
-                      >
-                        Annuler
-                      </Bouton>
-                    )}
-                    {d.statut === 'valide' && onAnnulerValidee && (
-                      <Bouton
-                        variante="discret"
-                        taille="mini"
-                        icone={<IconeAnnuler />}
-                        onClick={() => onAnnulerValidee({ type: 'depense', uuid: d.uuid, montant: d.montant, reference: d.referencePaiement })}
-                      >
-                        Annuler pour corriger
-                      </Bouton>
-                    )}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          )}
-        </li>
-      ))}
-    </ul>
+            </li>
+          ))}
+        </ul>
+      </div>
+    </details>
   )
 }
