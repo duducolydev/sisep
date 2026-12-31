@@ -47,21 +47,26 @@ final class ParametresVigilanceImmediatHttpTest extends WebTestCase
 
             $this->connecter($client, $fixture['coordonnateur']->getEmail());
 
-            // Aucune dépense : taux d'exécution nul, écart ≈ −0,60 (exercice
-            // civil complet, ~60 % de l'année écoulée) → sous le seuil par
-            // défaut (−0,20), l'activité est en risque élevé.
+            // Aucune dépense : taux d'exécution nul, donc écart = −taux
+            // attendu, c'est-à-dire la part de l'exercice écoulée à ce jour.
+            // Sous le seuil par défaut (−0,20), l'activité est en risque
+            // élevé — vrai dès le 74e jour de l'année.
             $client->request('GET', $urlAlertes);
             self::assertResponseIsSuccessful();
             self::assertNotNull(
                 $this->trouverParUuidOuNull($this->corps($client)['alertes'], $activiteUuid),
-                'Avec le seuil par défaut (−0,20), un écart de −0,60 doit déclencher une alerte.',
+                'Avec le seuil par défaut (−0,20), un exercice entamé depuis plus de 20 % doit déclencher une alerte.',
             );
 
             // Assouplissement du seuil par la coordination : aucune écriture
             // budgétaire, seulement le paramètre.
+            // −1 et non −0,99 : l'écart vaut ici la part de l'exercice
+            // écoulée, qui atteint 0,997 le 30 décembre et 1 le 31. Un seuil
+            // à −0,99 faisait donc échouer ce test les deux derniers jours de
+            // l'année, pour une raison étrangère à ce qu'il vérifie.
             $client->request('PUT', '/api/v1/admin/parametres', server: ['CONTENT_TYPE' => 'application/json'], content: json_encode([
-                'vigilance.seuil_risque' => '-0.99',
-                'vigilance.seuil_retard' => '-0.99',
+                'vigilance.seuil_risque' => '-1',
+                'vigilance.seuil_retard' => '-1',
             ], \JSON_THROW_ON_ERROR));
             self::assertResponseIsSuccessful();
 
@@ -69,7 +74,7 @@ final class ParametresVigilanceImmediatHttpTest extends WebTestCase
             self::assertResponseIsSuccessful();
             self::assertNull(
                 $this->trouverParUuidOuNull($this->corps($client)['alertes'], $activiteUuid),
-                'Seuil assoupli à −0,99 : le même écart de −0,60 ne doit plus déclencher d\'alerte, immédiatement.',
+                'Seuil abaissé au plancher : le même écart ne doit plus déclencher d\'alerte, immédiatement.',
             );
         } finally {
             $this->rollback();
