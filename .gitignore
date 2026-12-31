@@ -13,3 +13,11 @@ docs/comptes-acces.md
 
 # Instructions de travail de Claude Code, propres à chaque poste.
 /CLAUDE.md
+
+# Manuels d'utilisation : seuls les sources (générateur, style, polices) et les
+# PDF livrés sont versionnés. Le HTML intermédiaire, l'archive de livraison et
+# le lot d'une génération précédente se refabriquent avec `python generer.py`.
+docs/Manuels/*.html
+docs/Manuels/Manuels.zip
+docs/Manuels/Manuels/
+__pycache__/

@@ -1,0 +1,210 @@
+/*
+ * Feuille de style des manuels d'utilisation SISEP.
+ *
+ * Reprend les jetons de apps/web/src/styles/tokens.css : le manuel doit
+ * ressembler à l'application qu'il décrit, sans quoi le lecteur doit
+ * traduire d'un univers visuel à l'autre à chaque capture.
+ *
+ * Pagination explicite : Chrome n'implémente pas les boîtes de marge de
+ * @page, donc ni en-tête courant ni numéro de page automatique. Chaque
+ * page est donc un bloc de 210 × 297 mm que le générateur remplit lui-même
+ * (docs/Manuels/generer.py), en-tête et pied compris.
+ */
+
+@font-face { font-family: 'Public Sans'; src: url('fonts/public-sans-400.woff2') format('woff2'); font-weight: 400; font-style: normal; }
+@font-face { font-family: 'Public Sans'; src: url('fonts/public-sans-600.woff2') format('woff2'); font-weight: 600; font-style: normal; }
+@font-face { font-family: 'Public Sans'; src: url('fonts/public-sans-700.woff2') format('woff2'); font-weight: 700; font-style: normal; }
+@font-face { font-family: 'Bricolage Grotesque'; src: url('fonts/bricolage-700.woff2') format('woff2'); font-weight: 700; font-style: normal; }
+@font-face { font-family: 'IBM Plex Mono'; src: url('fonts/mono-400.woff2') format('woff2'); font-weight: 400; font-style: normal; }
+@font-face { font-family: 'IBM Plex Mono'; src: url('fonts/mono-600.woff2') format('woff2'); font-weight: 600; font-style: normal; }
+
+:root {
+  --bg: #F3EFE6;
+  --surface: #FFFDF9;
+  --border: #E3DCCC;
+  --nested: #FCFAF5;
+  --text: #0E1F2E;
+  --muted: #6E6A60;
+  --eyebrow: #B8802E;
+  --eyebrow-bg: #FAF1DE;
+  --accent: #155E93;
+  --accent-d: #0F4C78;
+  --accent-bg: #E3EDF5;
+  --accent-clair: #4A90C2;
+  --warn: #8A5E15;
+  --warn-bg: #FBF0DE;
+  --bad: #8C3A2B;
+  --bad-bg: #F7EAE6;
+  --success: #2E7D46;
+  --success-bg: #E7F1E5;
+  --navbg: #0E1F2E;
+}
+
+* { box-sizing: border-box; }
+
+@page { size: A4 portrait; margin: 0; }
+
+html, body { margin: 0; padding: 0; }
+
+body {
+  font-family: 'Public Sans', sans-serif;
+  font-size: 9.6pt;
+  line-height: 1.5;
+  color: var(--text);
+  background: #fff;
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
+}
+
+/* ---------- Page ---------- */
+
+.page {
+  position: relative;
+  width: 210mm;
+  height: 297mm;
+  overflow: hidden;
+  page-break-after: always;
+  break-after: page;
+  background: #fff;
+}
+.page:last-child { page-break-after: auto; break-after: auto; }
+
+.page-inner { position: absolute; left: 16mm; right: 16mm; top: 13mm; bottom: 15mm; }
+
+.phead {
+  position: absolute; left: 16mm; right: 16mm; top: 7mm;
+  display: flex; justify-content: space-between; align-items: baseline;
+  font-size: 7.4pt; letter-spacing: .06em; text-transform: uppercase;
+  color: var(--muted); border-bottom: .4pt solid var(--border); padding-bottom: 1.6mm;
+}
+.phead .pt { font-weight: 600; color: var(--accent); }
+
+.pfoot {
+  position: absolute; left: 16mm; right: 16mm; bottom: 7mm;
+  display: flex; justify-content: space-between; align-items: baseline;
+  font-size: 7.4pt; color: var(--muted);
+  border-top: .4pt solid var(--border); padding-top: 1.6mm;
+}
+.pfoot .num { font-family: 'IBM Plex Mono', monospace; font-weight: 600; color: var(--text); }
+
+/* ---------- Couverture ---------- */
+
+.cover { background: var(--navbg); color: #FFFDF9; }
+.cover .page-inner { left: 20mm; right: 20mm; top: 20mm; bottom: 18mm; display: flex; flex-direction: column; }
+.cover .brand { font-family: 'Bricolage Grotesque', sans-serif; font-size: 20pt; letter-spacing: .02em; }
+.cover .brand small { display: block; font-family: 'Public Sans', sans-serif; font-size: 8.4pt; letter-spacing: .22em; text-transform: uppercase; color: #8FB4CE; margin-top: 2mm; font-weight: 600; }
+.cover .spacer { flex: 1; }
+.cover .kicker { font-size: 9pt; letter-spacing: .22em; text-transform: uppercase; color: var(--eyebrow); font-weight: 700; }
+.cover h1 { font-family: 'Bricolage Grotesque', sans-serif; font-size: 34pt; line-height: 1.08; margin: 4mm 0 0; color: #FFFDF9; }
+.cover .role { font-family: 'Bricolage Grotesque', sans-serif; font-size: 22pt; color: var(--accent-clair); margin: 2mm 0 0; }
+.cover .chapo { font-size: 11pt; line-height: 1.55; color: #CFCABD; margin: 8mm 0 0; max-width: 125mm; }
+.cover .meta { font-size: 8.6pt; color: #8FB4CE; border-top: .6pt solid rgba(255,255,255,.18); padding-top: 4mm; }
+.cover .meta b { color: #FFFDF9; font-weight: 600; }
+.cover .rule { height: 1.4mm; width: 46mm; background: var(--eyebrow); margin: 0 0 7mm; }
+
+/* ---------- Titres ---------- */
+
+h2.chap {
+  font-family: 'Bricolage Grotesque', sans-serif;
+  font-size: 19pt; line-height: 1.15; margin: 0 0 1mm;
+  color: var(--text);
+}
+.chap-kicker { font-size: 7.6pt; letter-spacing: .18em; text-transform: uppercase; color: var(--eyebrow); font-weight: 700; margin: 0 0 1.5mm; }
+.chap-rule { height: .9mm; width: 26mm; background: var(--accent); margin: 2.5mm 0 4mm; }
+
+h3 { font-family: 'Bricolage Grotesque', sans-serif; font-size: 12.4pt; margin: 0 0 2mm; color: var(--accent-d); }
+h4 { font-size: 10pt; font-weight: 700; margin: 0 0 1.4mm; color: var(--text); }
+
+p { margin: 0 0 2.6mm; }
+p.lede { font-size: 11pt; color: var(--muted); line-height: 1.5; }
+.muted { color: var(--muted); }
+b, strong { font-weight: 700; }
+code, .mono { font-family: 'IBM Plex Mono', monospace; font-size: 9pt; }
+
+ul, ol { margin: 0 0 2.6mm; padding-left: 5.5mm; }
+li { margin-bottom: 1.2mm; }
+
+/* ---------- Encadrés ---------- */
+
+.box { border-radius: 2mm; padding: 3mm 3.6mm; margin: 0 0 3mm; border-left: 1.2mm solid; }
+.box p:last-child, .box ul:last-child { margin-bottom: 0; }
+.box .box-t { font-weight: 700; font-size: 8.8pt; letter-spacing: .04em; text-transform: uppercase; margin-bottom: 1.2mm; }
+
+.box.info   { background: var(--accent-bg);  border-color: var(--accent);  }
+.box.info .box-t { color: var(--accent-d); }
+.box.warn   { background: var(--warn-bg);    border-color: var(--eyebrow); }
+.box.warn .box-t { color: var(--warn); }
+.box.rule-b { background: var(--bad-bg);     border-color: var(--bad);     }
+.box.rule-b .box-t { color: var(--bad); }
+.box.ok     { background: var(--success-bg); border-color: var(--success); }
+.box.ok .box-t { color: var(--success); }
+
+/* ---------- Marche à suivre ---------- */
+
+ol.steps { list-style: none; padding: 0; margin: 0 0 3mm; counter-reset: s; }
+ol.steps > li {
+  counter-increment: s; position: relative; padding-left: 8mm; margin-bottom: 2mm;
+}
+ol.steps > li::before {
+  content: counter(s);
+  position: absolute; left: 0; top: .2mm;
+  width: 5.4mm; height: 5.4mm; border-radius: 50%;
+  background: var(--accent); color: #fff;
+  font-family: 'IBM Plex Mono', monospace; font-size: 7.6pt; font-weight: 600;
+  display: flex; align-items: center; justify-content: center;
+}
+
+/* ---------- Tableaux ---------- */
+
+table { width: 100%; border-collapse: collapse; font-size: 8.8pt; margin: 0 0 3mm; }
+th, td { text-align: left; padding: 1.6mm 2mm; border-bottom: .4pt solid var(--border); vertical-align: top; }
+th { background: var(--nested); font-weight: 700; font-size: 8pt; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+td.num, th.num { text-align: right; font-family: 'IBM Plex Mono', monospace; }
+tr.yes td:first-child { font-weight: 600; }
+.tick { font-weight: 700; color: var(--success); }
+.cross { color: var(--muted); }
+
+/* ---------- Figures annotées ---------- */
+
+figure { margin: 0 0 3mm; }
+.shot { position: relative; width: 100%; border: .5pt solid var(--border); border-radius: 1.6mm; overflow: hidden; background: var(--surface); }
+.shot img { display: block; width: 100%; height: auto; }
+.shot svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+
+.cadre { fill: none; stroke: #C8372A; stroke-width: 5; rx: 6; }
+.cadre.bleu { stroke: #155E93; }
+.cadre.vert { stroke: #2E7D46; }
+.fleche { fill: none; stroke: #C8372A; stroke-width: 5; stroke-linecap: round; }
+.voile  { fill: #0E1F2E; opacity: .42; }
+
+.pin-c { fill: #C8372A; }
+.pin-t { fill: #fff; font-family: 'IBM Plex Mono', monospace; font-weight: 600; text-anchor: middle; dominant-baseline: central; }
+
+figcaption { font-size: 8.4pt; color: var(--muted); margin-top: 1.6mm; line-height: 1.45; }
+figcaption .fnum { font-family: 'IBM Plex Mono', monospace; font-weight: 600; color: var(--accent); }
+
+ol.legende { list-style: none; counter-reset: l; padding: 0; margin: 1.8mm 0 0; font-size: 8.6pt; }
+ol.legende > li { counter-increment: l; position: relative; padding-left: 7mm; margin-bottom: 1.2mm; line-height: 1.42; }
+ol.legende > li::before {
+  content: counter(l);
+  position: absolute; left: 0; top: .1mm;
+  width: 4.8mm; height: 4.8mm; border-radius: 50%;
+  background: #C8372A; color: #fff;
+  font-family: 'IBM Plex Mono', monospace; font-size: 7pt; font-weight: 600;
+  display: flex; align-items: center; justify-content: center;
+}
+
+/* ---------- Sommaire ---------- */
+
+.toc { font-size: 9.6pt; }
+.toc li { margin-bottom: 1.8mm; }
+.toc .t { font-weight: 600; }
+.toc .d { color: var(--muted); font-size: 8.8pt; display: block; }
+
+/* ---------- Divers ---------- */
+
+.kbd { font-family: 'IBM Plex Mono', monospace; font-size: 8.4pt; background: var(--nested); border: .4pt solid var(--border); border-radius: 1mm; padding: .3mm 1.2mm; }
+.uiref { font-weight: 600; color: var(--accent-d); }
+.cols2 { column-count: 2; column-gap: 7mm; }
+.cols2 > * { break-inside: avoid; }
+.sep { height: .4pt; background: var(--border); margin: 4mm 0; }
