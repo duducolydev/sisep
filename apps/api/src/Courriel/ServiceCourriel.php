@@ -4,9 +4,12 @@ declare(strict_types=1);
 
 namespace App\Courriel;
 
+use App\Alerte\AlerteExecution;
+use App\Alerte\FenetreTrimestre;
 use App\Entity\InvitationIndicateur;
 use App\Entity\RapportPeriodique;
 use App\Entity\Utilisateur;
+use App\Enum\MotifAlerteTrimestre;
 use Psr\Log\LoggerInterface;
 use Symfony\Component\DependencyInjection\Attribute\Autowire;
 use Symfony\Component\Mailer\Exception\TransportExceptionInterface;
@@ -15,7 +18,8 @@ use Symfony\Component\Mime\Email;
 
 /**
  * Courriels applicatifs (création de compte, relance de reporting,
- * invitation sur un indicateur, changement de mot de passe).
+ * invitation sur un indicateur, changement de mot de passe, échéance de
+ * contrat, exécution budgétaire du trimestre).
  *
  * Règle structurante : un échec d'envoi n'interrompt jamais l'écriture
  * métier qui l'a déclenché. Une coupure SMTP ne doit pas empêcher de créer
@@ -203,6 +207,196 @@ final class ServiceCourriel
         $sujet = \sprintf('Votre contrat PHASAOC %s', $delai);
 
         return $this->envoyer($destinataire, $sujet, 'Échéance de votre contrat', $corps);
+    }
+
+    /**
+     * Exécution budgétaire d'un trimestre, adressée au sectoriel responsable
+     * (demande de l'UGP du 31/12/2026). Un courriel par structure, portant ses
+     * seules lignes : c'est la contrepartie de la portée par structure, un
+     * responsable d'activités n'a pas à lire l'exécution des autres.
+     *
+     * @param list<AlerteExecution> $alertes
+     */
+    public function executionTrimestrielleSectoriel(string $destinataire, string $sectoriel, FenetreTrimestre $fenetre, array $alertes): bool
+    {
+        if ([] === $alertes) {
+            return false;
+        }
+
+        $periode = $this->proteger($fenetre->libelle());
+        $sigle = $this->proteger($sectoriel);
+        $jours = $fenetre->joursRestants;
+        $echeance = 0 === $jours
+            ? \sprintf('Le trimestre <strong>%s</strong> se termine aujourd\'hui', $periode)
+            : \sprintf('Il reste <strong>%d jour(s)</strong> avant la fin du trimestre <strong>%s</strong>', $jours, $periode);
+        $bouton = $this->bouton($this->urlWeb.'/execution?groupement=structure&trimestre='.$fenetre->numero, "Ouvrir l'exécution");
+
+        $corps = <<<HTML
+            <p>Bonjour,</p>
+            <p>{$echeance}. Sur les lignes du PTBA dont <strong>{$sigle}</strong> est responsable,
+            {$this->compte(\count($alertes), 'ligne appelle', 'lignes appellent')} une attention :</p>
+            {$this->tableauAlertes($alertes, false)}
+            {$this->noteMethode($fenetre)}
+            <p>Le détail ligne par ligne, et l'exécution physique en regard, sont dans SISEP.</p>
+            {$bouton}
+            HTML;
+
+        $sujet = \sprintf('Exécution %s — %d ligne(s) à rattraper (%s)', $fenetre->libelle(), \count($alertes), $sectoriel);
+
+        return $this->envoyer($destinataire, $sujet, 'Exécution budgétaire du trimestre', $corps);
+    }
+
+    /**
+     * Le même constat, rassemblé pour ceux qui pilotent le projet :
+     * coordonnateur, responsable suivi-évaluation et RAF. Récapitulatif par
+     * sectoriel, puis le détail — c'est le seul courriel qui porte les lignes
+     * sans structure responsable, personne d'autre ne pouvant y répondre.
+     *
+     * @param array<string, list<AlerteExecution>> $parSectoriel sigle (ou mention d'absence) => alertes
+     */
+    public function executionTrimestriellePilotage(string $destinataire, FenetreTrimestre $fenetre, array $parSectoriel): bool
+    {
+        $toutes = array_merge(...array_values($parSectoriel));
+        if ([] === $toutes) {
+            return false;
+        }
+
+        $periode = $this->proteger($fenetre->libelle());
+        $jours = $fenetre->joursRestants;
+        $echeance = 0 === $jours
+            ? \sprintf('Le trimestre <strong>%s</strong> se termine aujourd\'hui', $periode)
+            : \sprintf('Il reste <strong>%d jour(s)</strong> avant la fin du trimestre <strong>%s</strong>', $jours, $periode);
+
+        $recapitulatif = '';
+        foreach ($parSectoriel as $sigle => $alertes) {
+            $dotation = array_sum(array_map(static fn (AlerteExecution $a) => $a->dotationTrimestre, $alertes));
+            $depense = array_sum(array_map(static fn (AlerteExecution $a) => $a->depenseTrimestre, $alertes));
+            $reste = array_sum(array_map(static fn (AlerteExecution $a) => $a->engageNonDecaisse, $alertes));
+            $recapitulatif .= \sprintf(
+                '<tr><td style="padding:6px 16px 6px 0;border-top:1px solid #e3e5e8">%s</td>'
+                .'<td style="padding:6px 16px 6px 0;border-top:1px solid #e3e5e8;text-align:right">%d</td>'
+                .'<td style="padding:6px 16px 6px 0;border-top:1px solid #e3e5e8;text-align:right;font-family:monospace">%s</td>'
+                .'<td style="padding:6px 0;border-top:1px solid #e3e5e8;text-align:right;font-family:monospace">%s</td></tr>',
+                $this->proteger((string) $sigle),
+                \count($alertes),
+                $this->proteger($this->fcfa($dotation > 0 ? $depense : 0).' / '.$this->fcfa($dotation)),
+                $this->proteger($this->fcfa($reste)),
+            );
+        }
+
+        $bouton = $this->bouton($this->urlWeb.'/execution?groupement=structure&trimestre='.$fenetre->numero, "Ouvrir la synthèse d'exécution");
+
+        $corps = <<<HTML
+            <p>Bonjour,</p>
+            <p>{$echeance}. {$this->compte(\count($toutes), 'ligne du PTBA accuse', 'lignes du PTBA accusent')} un retard
+            d'exécution, sur {$this->compte(\count($parSectoriel), 'sectoriel', 'sectoriels')}.
+            Chaque responsable a reçu le détail de ses propres lignes.</p>
+            <table role="presentation" style="border-collapse:collapse;width:100%;font-size:14px;margin:16px 0">
+              <tr style="color:#5b6472;font-size:12px;text-transform:uppercase;letter-spacing:.08em">
+                <td style="padding:0 16px 6px 0">Sectoriel</td>
+                <td style="padding:0 16px 6px 0;text-align:right">Lignes</td>
+                <td style="padding:0 16px 6px 0;text-align:right">Dépensé / dotation du trimestre</td>
+                <td style="padding:0 0 6px;text-align:right">Engagé non décaissé</td>
+              </tr>
+              {$recapitulatif}
+            </table>
+            <p style="margin-top:24px"><strong>Détail</strong></p>
+            {$this->tableauAlertes($toutes, true)}
+            {$this->noteMethode($fenetre)}
+            {$bouton}
+            HTML;
+
+        $sujet = \sprintf(
+            'Exécution %s — %d ligne(s) en retard sur %d sectoriel(s)',
+            $fenetre->libelle(),
+            \count($toutes),
+            \count($parSectoriel),
+        );
+
+        return $this->envoyer($destinataire, $sujet, 'Exécution budgétaire du trimestre', $corps);
+    }
+
+    /**
+     * Tableau des lignes en retard. Les chiffres sont en police à chasse fixe
+     * et alignés à droite, comme dans l'application : c'est ce qui rend deux
+     * montants comparables d'un coup d'œil.
+     *
+     * @param list<AlerteExecution> $alertes
+     */
+    private function tableauAlertes(array $alertes, bool $avecSectoriel): string
+    {
+        $colonneSectoriel = $avecSectoriel ? '<td style="padding:0 16px 6px 0">Sectoriel</td>' : '';
+        $lignes = '';
+        foreach ($alertes as $alerte) {
+            $motifs = implode(', ', array_map(static fn (MotifAlerteTrimestre $m) => $m->libelle(), $alerte->motifs));
+            $cellules = $avecSectoriel
+                ? \sprintf('<td style="padding:6px 16px 6px 0;border-top:1px solid #e3e5e8">%s</td>', $this->proteger($alerte->sectoriel()))
+                : '';
+            $lignes .= \sprintf(
+                '<tr>%s<td style="padding:6px 16px 6px 0;border-top:1px solid #e3e5e8">'
+                .'<span style="color:#5b6472;font-family:monospace">%s</span> %s</td>'
+                .'<td style="padding:6px 16px 6px 0;border-top:1px solid #e3e5e8;text-align:right;font-family:monospace">%s</td>'
+                .'<td style="padding:6px 16px 6px 0;border-top:1px solid #e3e5e8;text-align:right;font-family:monospace">%s</td>'
+                .'<td style="padding:6px 16px 6px 0;border-top:1px solid #e3e5e8;text-align:right;font-family:monospace">%s</td>'
+                .'<td style="padding:6px 0;border-top:1px solid #e3e5e8;color:#5b6472">%s</td></tr>',
+                $cellules,
+                $this->proteger($alerte->activiteCode),
+                $this->proteger($alerte->libelle),
+                $this->proteger($this->fcfa($alerte->depenseTrimestre).' / '.$this->fcfa($alerte->dotationTrimestre)),
+                $this->proteger($this->taux($alerte->consommation)),
+                $this->proteger(0 === $alerte->engageNonDecaisse ? '—' : $this->fcfa($alerte->engageNonDecaisse)),
+                $this->proteger($motifs),
+            );
+        }
+
+        return <<<HTML
+            <table role="presentation" style="border-collapse:collapse;width:100%;font-size:14px;margin:16px 0">
+              <tr style="color:#5b6472;font-size:12px;text-transform:uppercase;letter-spacing:.08em">
+                {$colonneSectoriel}<td style="padding:0 16px 6px 0">Ligne du PTBA</td>
+                <td style="padding:0 16px 6px 0;text-align:right">Dépensé / dotation</td>
+                <td style="padding:0 16px 6px 0;text-align:right">Consommation</td>
+                <td style="padding:0 16px 6px 0;text-align:right">Engagé non décaissé</td>
+                <td style="padding:0 0 6px">Motif</td>
+              </tr>
+              {$lignes}
+            </table>
+            HTML;
+    }
+
+    /**
+     * Ce qu'il faut savoir pour lire les chiffres sans se tromper : le rythme
+     * auquel ils sont comparés, et le fait qu'une dotation trimestrielle non
+     * répartie vaut le quart de l'année. Sans cette phrase, un sectoriel qui
+     * n'a jamais réparti son budget lirait un retard là où il n'y a qu'une
+     * absence de prévision.
+     */
+    private function noteMethode(FenetreTrimestre $fenetre): string
+    {
+        $part = $this->proteger($this->taux($fenetre->partEcoulee));
+
+        return <<<HTML
+            <p style="color:#5b6472;font-size:13px">La consommation est le dépensé du trimestre rapporté à sa dotation,
+            comparée aux <strong>{$part}</strong> du trimestre écoulés à ce jour. Faute de répartition trimestrielle
+            saisie, la dotation du trimestre vaut le quart du montant notifié — une convention de calcul, pas une
+            prévision. « Engagé non décaissé » est le cumul des engagements validés de l'exercice qui n'ont pas encore
+            été payés.</p>
+            HTML;
+    }
+
+    /** « 1 ligne » / « 4 lignes », avec le verbe accordé passé par l'appelant. */
+    private function compte(int $nombre, string $singulier, string $pluriel): string
+    {
+        return \sprintf('<strong>%d</strong> %s', $nombre, 1 === $nombre ? $singulier : $pluriel);
+    }
+
+    private function fcfa(int $montant): string
+    {
+        return number_format($montant, 0, ',', ' ').' FCFA';
+    }
+
+    private function taux(?float $taux): string
+    {
+        return null === $taux ? '—' : number_format($taux * 100, 1, ',', ' ').' %';
     }
 
     /**

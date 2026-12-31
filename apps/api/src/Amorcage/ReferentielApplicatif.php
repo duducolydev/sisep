@@ -275,6 +275,9 @@ final class ReferentielApplicatif
             ['alertes.destinataires', '', 'Adresses destinataires des récapitulatifs d\'alertes, séparées par des virgules (vide : les comptes coordonnateur, suivi-évaluation et RAF). Sans effet sur le rappel adressé à chaque agent, qui part toujours à son adresse en fiche.'],
             ['alertes.contrat_jours', '30,15,7,0', "Jours restants déclenchant une alerte d'échéance de contrat"],
             ['alertes.relance_intervalle_jours', '7', 'Délai minimal (jours) entre deux relances automatiques du même rapport'],
+            ['alertes.trimestre_jours', '30,7,0', "Jours restants avant la fin du trimestre déclenchant une alerte d'exécution budgétaire"],
+            ['alertes.trimestre_seuil_depense', '-0.20', 'Écart consommation du trimestre / part du trimestre écoulée en-deçà duquel la dépense est jugée trop faible'],
+            ['alertes.trimestre_reste_minimum', '1000000', "Reliquat minimal (FCFA) d'engagements non décaissés signalé en fin de trimestre"],
         ];
 
         foreach ($definitions as [$code, $valeur, $description]) {

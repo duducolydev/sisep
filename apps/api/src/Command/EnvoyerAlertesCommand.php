@@ -4,13 +4,20 @@ declare(strict_types=1);
 
 namespace App\Command;
 
+use App\Alerte\AlerteExecution;
+use App\Alerte\ExecutionTrimestrielleReader;
+use App\Alerte\FenetreTrimestre;
+use App\Alerte\RetardsTrimestriels;
 use App\Courriel\ServiceCourriel;
 use App\Entity\RapportPeriodique;
 use App\Enum\StatutRapport;
 use App\Rapport\DestinatairesRelanceResolver;
 use App\Repository\ContratRepository;
+use App\Repository\ExerciceRepository;
 use App\Repository\ParametreRepository;
+use App\Repository\ProjetRepository;
 use App\Repository\RapportPeriodiqueRepository;
+use App\Repository\StructureRepository;
 use App\Repository\UtilisateurRepository;
 use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Component\Console\Attribute\AsCommand;
@@ -22,9 +29,10 @@ use Symfony\Component\Console\Style\SymfonyStyle;
 
 /**
  * Alertes planifiées (§ 10 et § 13 du CR du 22/09/2026) : relance des
- * rapports périodiques en retard, et échéances de contrat du personnel
- * technique. Point d'exécution unique, à brancher sur le cron du serveur de
- * production (documenté en exploitation).
+ * rapports périodiques en retard, échéances de contrat du personnel
+ * technique, et retards d'exécution budgétaire du trimestre. Point
+ * d'exécution unique, à brancher sur le cron du serveur de production
+ * (documenté en exploitation).
  *
  * Idempotence, parce qu'un cron quotidien passe tous les jours sur les mêmes
  * données :
@@ -33,14 +41,20 @@ use Symfony\Component\Console\Style\SymfonyStyle;
  *    manuelle de l'écran de pilotage ;
  *  - une échéance de contrat n'alerte qu'aux paliers configurés (30, 15, 7
  *    et 0 jours restants par défaut), donc quatre fois au plus sur la vie
- *    d'un contrat, sans colonne supplémentaire à maintenir.
+ *    d'un contrat, sans colonne supplémentaire à maintenir ;
+ *  - l'exécution du trimestre suit la même mécanique de paliers (30, 7 et 0
+ *    jours avant la fin du trimestre par défaut), donc trois courriels au
+ *    plus par trimestre et par sectoriel.
  *
  * Une échéance part à deux endroits depuis le 30/12/2026 : un rappel nominatif
  * à l'agent concerné, s'il a une adresse en fiche, et le récapitulatif à ceux
  * qui préparent les renouvellements — coordonnateur, responsable
  * suivi-évaluation et responsable administratif et financier.
  *
- * Les deux familles d'alertes sont indépendantes : un échec d'envoi n'arrête
+ * L'exécution du trimestre part de même à deux cercles depuis le 31/12/2026 :
+ * à chaque sectoriel ses propres lignes, et l'ensemble au pilotage.
+ *
+ * Les trois familles d'alertes sont indépendantes : un échec d'envoi n'arrête
  * pas la commande, ServiceCourriel journalisant et renvoyant false. Le code
  * de retour reste SUCCESS — un cron qui échoue sur une panne SMTP ne dit
  * rien d'utile, et le bilan affiché distingue déjà ce qui est parti de ce
@@ -48,7 +62,7 @@ use Symfony\Component\Console\Style\SymfonyStyle;
  */
 #[AsCommand(
     name: 'app:alertes:envoyer',
-    description: 'Envoie les alertes planifiées : relances de reporting en retard et échéances de contrat',
+    description: "Envoie les alertes planifiées : relances de reporting, échéances de contrat et retards d'exécution budgétaire",
 )]
 final class EnvoyerAlertesCommand extends Command
 {
@@ -73,6 +87,11 @@ final class EnvoyerAlertesCommand extends Command
         private readonly ParametreRepository $parametres,
         private readonly UtilisateurRepository $utilisateurs,
         private readonly DestinatairesRelanceResolver $destinatairesRelance,
+        private readonly ProjetRepository $projets,
+        private readonly ExerciceRepository $exercices,
+        private readonly StructureRepository $structures,
+        private readonly ExecutionTrimestrielleReader $executionTrimestrielle,
+        private readonly RetardsTrimestriels $retards,
         private readonly ServiceCourriel $courriels,
         private readonly EntityManagerInterface $em,
     ) {
@@ -96,6 +115,9 @@ final class EnvoyerAlertesCommand extends Command
         $io->section('Échéances de contrat');
         $courrielsEcheances = $this->alerterEcheances($io, $maintenant, $simulation);
 
+        $io->section('Exécution budgétaire du trimestre');
+        $courrielsExecution = $this->alerterExecutionTrimestrielle($io, $maintenant, $simulation);
+
         if (!$simulation) {
             $this->em->flush();
         }
@@ -105,6 +127,7 @@ final class EnvoyerAlertesCommand extends Command
             ['Courriels de relance' => (string) $courrielsRelance],
             ['Structures sans adresse' => (string) $sansDestinataire],
             ['Courriels d\'échéance' => (string) $courrielsEcheances],
+            ['Courriels d\'exécution' => (string) $courrielsExecution],
         );
 
         if ($simulation) {
@@ -252,6 +275,143 @@ final class EnvoyerAlertesCommand extends Command
 
         foreach ($destinataires as $destinataire) {
             if ($this->courriels->echeancesContrats($destinataire, $lignes)) {
+                ++$courriels;
+            }
+        }
+
+        return $courriels;
+    }
+
+    /**
+     * Retards d'exécution budgétaire du trimestre (demande de l'UGP du
+     * 31/12/2026) : dépense très faible au regard de la dotation du trimestre,
+     * et, au dernier palier, trimestre qui se termine sur des engagements non
+     * payés.
+     *
+     * Deux cercles de destinataires, comme pour les échéances de contrat :
+     * chaque sectoriel reçoit ses propres lignes — ses points focaux, l'adresse
+     * générique de la structure à défaut, exactement les destinataires des
+     * relances de reporting — et le pilotage reçoit l'ensemble. Un sectoriel
+     * sans adresse est compté, pas tu : le pilotage doit savoir qui n'a pas
+     * été prévenu.
+     *
+     * Hors palier, la méthode ne lit même pas la base : le cron passe tous les
+     * jours, l'alerte ne part que trois fois par trimestre.
+     */
+    private function alerterExecutionTrimestrielle(SymfonyStyle $io, \DateTimeImmutable $maintenant, bool $simulation): int
+    {
+        $courriels = 0;
+        foreach ($this->projets->findAll() as $projet) {
+            $annee = (int) $maintenant->format('Y');
+            $fenetre = $this->retards->trimestreCourant($maintenant, $annee);
+            if (null === $fenetre) {
+                continue;
+            }
+            $exercice = $this->exercices->trouverParAnnee($projet, $annee);
+            if (null === $exercice) {
+                $io->text(\sprintf('  %s — aucun exercice %d, rien à mesurer.', $projet->getCode(), $annee));
+
+                continue;
+            }
+            if (!$this->retards->estPalier($fenetre)) {
+                $io->text(\sprintf(
+                    '  %s — %s, %d jour(s) restants : hors des paliers configurés (« %s »).',
+                    $projet->getCode(),
+                    $fenetre->libelle(),
+                    $fenetre->joursRestants,
+                    RetardsTrimestriels::CODE_PALIERS,
+                ));
+
+                continue;
+            }
+
+            $unites = $this->executionTrimestrielle->lire(
+                (int) $projet->getId(),
+                (int) $exercice->getId(),
+                $fenetre->numero,
+                $fenetre->debut,
+                $fenetre->fin,
+            );
+            $alertes = $this->retards->detecter($unites, $fenetre);
+            if ([] === $alertes) {
+                $io->text(\sprintf('  %s — %s : aucune ligne en retard.', $projet->getCode(), $fenetre->libelle()));
+
+                continue;
+            }
+
+            $courriels += $this->diffuserRetards($io, $projet->getCode(), $fenetre, $alertes, $simulation);
+        }
+
+        return $courriels;
+    }
+
+    /**
+     * @param list<AlerteExecution> $alertes
+     */
+    private function diffuserRetards(SymfonyStyle $io, string $codeProjet, FenetreTrimestre $fenetre, array $alertes, bool $simulation): int
+    {
+        $groupes = $this->retards->parSectoriel($alertes);
+        $io->text(\sprintf(
+            '  %s — %s, %d jour(s) restants : %d ligne(s) en retard sur %d sectoriel(s).',
+            $codeProjet,
+            $fenetre->libelle(),
+            $fenetre->joursRestants,
+            \count($alertes),
+            \count($groupes),
+        ));
+
+        $courriels = 0;
+        $parSigle = [];
+        $sansAdresse = 0;
+        foreach ($groupes as $structureId => $lignes) {
+            $structure = 0 === $structureId ? null : $this->structures->find($structureId);
+            $sigle = $structure?->getSigle() ?? 'Sans sectoriel responsable';
+            $parSigle[$sigle] = $lignes;
+
+            // Les lignes sans structure responsable ne partent qu'au pilotage :
+            // il n'y a personne à qui les adresser.
+            $adresses = null === $structure ? [] : $this->destinatairesRelance->pour($structure);
+            $io->text(\sprintf(
+                '    %-12s %d ligne(s)%s',
+                $sigle,
+                \count($lignes),
+                [] === $adresses ? ' (aucune adresse)' : ' → '.implode(', ', $adresses),
+            ));
+            if ([] === $adresses) {
+                ++$sansAdresse;
+
+                continue;
+            }
+            if ($simulation) {
+                continue;
+            }
+            foreach ($adresses as $adresse) {
+                if ($this->courriels->executionTrimestrielleSectoriel($adresse, $sigle, $fenetre, $lignes)) {
+                    ++$courriels;
+                }
+            }
+        }
+
+        if ($sansAdresse > 0) {
+            $io->text(\sprintf('    %d sectoriel(s) sans adresse : seul le récapitulatif du pilotage les portera.', $sansAdresse));
+        }
+
+        $pilotage = $this->destinatairesAlertes();
+        if ([] === $pilotage) {
+            $io->warning(\sprintf(
+                'Aucun destinataire de pilotage : renseigner le paramètre « %s » ou attribuer un rôle de pilotage à un compte.',
+                self::CODE_DESTINATAIRES,
+            ));
+
+            return $courriels;
+        }
+
+        $io->text('    Pilotage : '.implode(', ', $pilotage));
+        if ($simulation) {
+            return $courriels;
+        }
+        foreach ($pilotage as $destinataire) {
+            if ($this->courriels->executionTrimestriellePilotage($destinataire, $fenetre, $parSigle)) {
                 ++$courriels;
             }
         }
