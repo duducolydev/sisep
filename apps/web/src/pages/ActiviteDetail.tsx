@@ -177,8 +177,8 @@ export function ActiviteDetail() {
             )}
           </div>
         </div>
-        <div className="max-w-md">
-          <BarreExecution notifie={activite.notifie} engage={activite.engage} depense={activite.depense} />
+        <div className="max-w-xl">
+          <BarreExecution notifie={activite.notifie} engage={activite.engage} depense={activite.depense} legende="complete" />
         </div>
         <dl className="mt-3 grid grid-cols-3 gap-4 text-sm">
           <div>

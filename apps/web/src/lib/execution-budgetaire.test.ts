@@ -8,7 +8,17 @@ describe('partsExecution', () => {
     expect(parts.partDepense).toBe(20)
     expect(parts.partEngageNonDepense).toBe(40)
     expect(parts.disponible).toBe(400_000)
+    expect(parts.engageNonDecaisse).toBe(400_000)
     expect(parts.tauxExecution).toBeCloseTo(0.2)
+  })
+
+  it("nomme l'engagé non décaissé, qui est ce que le bleu clair montre", () => {
+    // Les trois montants de la légende complète doivent faire le notifié :
+    // c'est ce qui rend la barre lisible sans conversion mentale.
+    const parts = partsExecution(1_000_000, 750_000, 200_000)
+
+    expect(parts.engageNonDecaisse).toBe(550_000)
+    expect(200_000 + parts.engageNonDecaisse + parts.disponible).toBe(1_000_000)
   })
 
   it("rapporte le taux d'exécution au dépensé, jamais à l'engagé", () => {

@@ -177,7 +177,7 @@ function LigneComposante({
           <span className="chiffres text-muted">{composante.code}</span>
           <span className="font-titre">{composante.libelle}</span>
         </button>
-        <BarreExecution notifie={composante.notifie} engage={composante.engage} depense={composante.depense} rythmeAttendu={tauxAttendu} />
+        <BarreExecution notifie={composante.notifie} engage={composante.engage} depense={composante.depense} rythmeAttendu={tauxAttendu} legende="aucune" />
         {actions && <span className="flex items-center">{actions({ niveau: 'composante', noeud: composante })}</span>}
       </div>
 
@@ -239,6 +239,7 @@ function LigneSousComposante({
           engage={sousComposante.engage}
           depense={sousComposante.depense}
           rythmeAttendu={tauxAttendu}
+          legende="aucune"
         />
         {actions && <span className="flex items-center">{actions({ niveau: 'sous_composante', noeud: sousComposante, composante })}</span>}
       </div>
@@ -299,7 +300,7 @@ function LigneActivite({
         </button>
         <Pastille statut={activite.statut} />
         <MiniBarreAvancement avancement={activite.avancement ?? null} libelle="Progression moyenne des étapes" />
-        <BarreExecution notifie={activite.notifie} engage={activite.engage} depense={activite.depense} rythmeAttendu={tauxAttendu} />
+        <BarreExecution notifie={activite.notifie} engage={activite.engage} depense={activite.depense} rythmeAttendu={tauxAttendu} legende="aucune" />
         <Link
           to={`/composantes/activites/${activite.uuid}`}
           title="Voir la fiche complète"
@@ -336,7 +337,7 @@ function LigneSousActivite({ sousActivite, onOuvrir }: { sousActivite: NoeudSous
       >
         <span className="truncate text-muted">{sousActivite.libelle}</span>
         <Pastille statut={sousActivite.statut} />
-        <BarreExecution notifie={sousActivite.notifie} engage={sousActivite.engage} depense={sousActivite.depense} />
+        <BarreExecution notifie={sousActivite.notifie} engage={sousActivite.engage} depense={sousActivite.depense} legende="aucune" />
       </button>
     </li>
   )

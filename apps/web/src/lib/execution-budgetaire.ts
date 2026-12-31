@@ -15,6 +15,8 @@ export interface PartsExecution {
   partEngageNonDepense: number
   /** Notifié − engagé, jamais négatif à l'affichage. */
   disponible: number
+  /** Engagé − dépensé : la part bleu clair de la barre, jamais négative. */
+  engageNonDecaisse: number
   /** Dépensé ÷ notifié. C'est la définition du taux d'exécution dans SISEP, côté serveur comme ici. */
   tauxExecution: number
   /** Ce que la barre dit en toutes lettres, pour l'infobulle et les lecteurs d'écran. */
@@ -36,6 +38,7 @@ export function partsExecution(
   // remplirait sinon plus que la largeur disponible.
   const partEngageNonDepense = Math.max(0, Math.min(100 - partDepense, ((engageReel - depenseReel) / notifie) * 100))
   const disponible = Math.max(0, notifie - engageReel)
+  const engageNonDecaisse = Math.max(0, engageReel - depenseReel)
   const tauxExecution = depenseReel / notifie
 
   const resume = [
@@ -49,5 +52,5 @@ export function partsExecution(
       : []),
   ].join(' · ')
 
-  return { partDepense, partEngageNonDepense, disponible, tauxExecution, resume }
+  return { partDepense, partEngageNonDepense, disponible, engageNonDecaisse, tauxExecution, resume }
 }
