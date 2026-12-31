@@ -38,6 +38,10 @@ use App\Classeur\Normalisation;
  *    de vie ».
  * Leurs lignes sont refusées tant que l'UGP n'a pas dit à quelle ligne du
  * PTBA elles se rattachent (ou créé la ligne d'activité correspondante).
+ *
+ * Un code absent d'ici s'associe depuis la fenêtre d'import, par le RSE
+ * (`App\Entity\CorrespondanceComptable`) : ne pas y ajouter un code déjà
+ * associé à l'écran, cette table l'emporterait sur le choix du RSE.
  */
 final class CodesComptables
 {
@@ -173,7 +177,7 @@ final class CodesComptables
      * Excel rend « 41116 » comme un nombre : le lecteur le ramène en texte,
      * parfois avec un « .0 » ou des espaces. Le code reste cinq chiffres.
      */
-    private static function normaliserCode(string $code): string
+    public static function normaliserCode(string $code): string
     {
         return (string) preg_replace('/\D/', '', $code);
     }

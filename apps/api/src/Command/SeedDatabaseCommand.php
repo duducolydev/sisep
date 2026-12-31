@@ -197,7 +197,7 @@ final class SeedDatabaseCommand extends Command
             'livrables', 'etapes_activite', 'etapes_gabarit', 'gabarits_etapes',
             'notes_initiative', 'taches_initiative', 'initiative_activite_responsables',
             'initiative_activites', 'initiatives',
-            'realisations', 'depenses', 'engagements', 'dotations', 'sous_activites', 'activites',
+            'realisations', 'ajustements_import', 'depenses', 'engagements', 'dotations', 'correspondances_comptables', 'sous_activites', 'activites',
             'sous_composantes', 'composantes', 'exercices', 'projets',
             'rapports_periodiques', 'pieces_jointes_visibilite_agents', 'pieces_jointes', 'points_focaux',
             'utilisateur_roles', 'role_permissions', 'roles', 'permissions',

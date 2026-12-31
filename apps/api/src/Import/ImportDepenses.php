@@ -10,6 +10,7 @@ use App\Entity\Depense;
 use App\Entity\Engagement;
 use App\Entity\Utilisateur;
 use App\Enum\StatutEcriture;
+use App\Repository\AjustementImportRepository;
 use App\Repository\DepenseRepository;
 use App\Repository\EngagementRepository;
 use App\ValueObject\Montant;
@@ -31,6 +32,7 @@ final class ImportDepenses implements DefinitionImport
     public function __construct(
         private readonly EngagementRepository $engagements,
         private readonly DepenseRepository $depenses,
+        private readonly AjustementImportRepository $ajustements,
         private readonly EntityManagerInterface $em,
         private readonly Security $security,
     ) {
@@ -88,6 +90,11 @@ final class ImportDepenses implements DefinitionImport
             if (StatutEcriture::ANNULE !== $depense->getStatut()) {
                 $existantes[$this->cle($depense->getEngagement(), $depense->getReferencePaiement(), $depense->getDateDepense(), $depense->getMontant()->versFcfa())] = true;
             }
+        }
+
+        // Un paiement ramené par une déduction : le fichier porte encore l'ancien montant.
+        foreach ($this->ajustements->deductions()->paiementsRepris() as $p) {
+            $existantes[$this->cle($p['engagement'], $p['reference'], $p['date'], $p['montant'])] = true;
         }
 
         $vues = [];

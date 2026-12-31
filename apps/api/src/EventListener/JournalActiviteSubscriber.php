@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace App\EventListener;
 
 use App\Entity\Activite;
+use App\Entity\AjustementImport;
 use App\Entity\Contrat;
+use App\Entity\CorrespondanceComptable;
 use App\Entity\Depense;
 use App\Entity\Dotation;
 use App\Entity\EffectifEnqueteurs;
@@ -59,6 +61,8 @@ final class JournalActiviteSubscriber
         Dotation::class => 'dotation',
         Engagement::class => 'engagement',
         Depense::class => 'depense',
+        CorrespondanceComptable::class => 'correspondance_comptable',
+        AjustementImport::class => 'ajustement_import',
         Indicateur::class => 'indicateur',
         IndicateurValeur::class => 'indicateur_valeur',
         Structure::class => 'structure',
