@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { useSearchParams } from 'react-router'
 import { projetCourantQueryOptions } from '@/lib/composantes'
-import { executionQueryOptions, type LigneExecutionSynthese } from '@/lib/execution'
+import { executionQueryOptions, type GroupementExecution, type LigneExecutionSynthese } from '@/lib/execution'
 import { formaterDate, formaterFcfa, formaterTaux } from '@/lib/format'
 import { SelecteurExercice } from '@/components/SelecteurExercice'
 import { Squelette } from '@/components/Squelette'
@@ -14,6 +14,7 @@ const MOIS = ['Janvier', 'Février', 'Mars', 'Avril', 'Mai', 'Juin', 'Juillet', 
 
 const LIBELLES_NIVEAU = {
   composante: 'Par composante',
+  structure: 'Par sectoriel',
   activite: 'Par activité',
   ligne: 'Par ligne du PTBA',
 } as const
@@ -29,6 +30,7 @@ export function Execution() {
   const { data: projet } = useQuery(projetCourantQueryOptions())
 
   const granularite = searchParams.get('trimestre') ? 'trimestre' : searchParams.get('mois') ? 'mois' : 'annee'
+  const groupement: GroupementExecution = searchParams.get('groupement') === 'structure' ? 'structure' : 'composante'
   const filtres = {
     exercice: searchParams.get('exercice') ?? undefined,
     trimestre: searchParams.get('trimestre') ?? undefined,
@@ -36,6 +38,8 @@ export function Execution() {
     composante: searchParams.get('composante') ?? undefined,
     activite: searchParams.get('activite') ?? undefined,
     ligne: searchParams.get('ligne') ?? undefined,
+    structure: searchParams.get('structure') ?? undefined,
+    groupement: groupement === 'structure' ? ('structure' as const) : undefined,
   }
   const { data, isLoading, isError } = useQuery(executionQueryOptions(projet?.uuid, filtres))
   const peutExporter = usePeut('exports.generer')
@@ -59,11 +63,28 @@ export function Execution() {
 
   function approfondir(ligne: LigneExecutionSynthese) {
     if (data?.niveau === 'composante') definir({ composante: ligne.uuid, activite: null })
+    // Une unité sans sectoriel responsable n'a pas d'uuid : il n'y a rien à ouvrir.
+    else if (data?.niveau === 'structure') definir(ligne.uuid === '' ? {} : { structure: ligne.uuid, activite: null })
     else if (data?.niveau === 'activite') definir({ activite: ligne.uuid })
   }
 
+  function changerGroupement(suivant: GroupementExecution) {
+    // Les deux axes ne partagent pas leurs filtres : passer de l'un à l'autre
+    // repart du périmètre entier plutôt que de garder une composante choisie
+    // qui n'a plus de sens face à un sectoriel.
+    definir({
+      groupement: suivant === 'structure' ? 'structure' : null,
+      composante: null,
+      structure: null,
+      activite: null,
+      ligne: null,
+    })
+  }
+
   const activitesProposees = (data?.options.activites ?? []).filter(
-    (a) => filtres.composante === undefined || a.composanteUuid === filtres.composante,
+    (a) =>
+      (filtres.composante === undefined || a.composanteUuid === filtres.composante) &&
+      (filtres.structure === undefined || a.structuresUuid.includes(filtres.structure)),
   )
   const sousPeriode = granularite !== 'annee'
   const t = data?.totaux
@@ -74,7 +95,8 @@ export function Execution() {
         <p className="font-titre text-eyebrow uppercase tracking-wide">Pilotage</p>
         <h1 className="text-2xl">Exécution physique et financière</h1>
         <p className="text-muted">
-          Lignes du PTBA réalisées sur le total, engagements et dépenses rapportés au budget de l'exercice
+          Lignes du PTBA réalisées sur le total, engagements et dépenses rapportés au budget de l'exercice,
+          {groupement === 'structure' ? ' par sectoriel responsable' : ' par composante'}
           {data && ` — du ${formaterDate(data.periode.debut)} au ${formaterDate(data.periode.fin)}`}.
         </p>
       </div>
@@ -137,19 +159,56 @@ export function Execution() {
           </select>
         )}
 
-        <select
-          aria-label="Composante"
-          value={filtres.composante ?? ''}
-          onChange={(e) => definir({ composante: e.target.value, activite: null, ligne: null })}
-          className="w-full rounded-[var(--radius-controle)] border border-border bg-surface px-2.5 py-1.5 text-sm sm:w-72"
-        >
-          <option value="">Toutes les composantes</option>
-          {(data?.options.composantes ?? []).map((c) => (
-            <option key={c.uuid} value={c.uuid}>
-              {c.code} — {c.libelle}
-            </option>
+        <div className="flex gap-0.5 rounded-[var(--radius-controle)] bg-nested p-0.5 text-xs" role="group" aria-label="Regroupement">
+          {(
+            [
+              ['composante', 'Par composante'],
+              ['structure', 'Par sectoriel'],
+            ] as const
+          ).map(([valeur, libelle]) => (
+            <button
+              key={valeur}
+              type="button"
+              aria-pressed={groupement === valeur}
+              onClick={() => changerGroupement(valeur)}
+              className={`rounded-[calc(var(--radius-controle)-2px)] px-2.5 py-1.5 font-semibold transition-colors ${
+                groupement === valeur ? 'bg-accent text-white' : 'text-muted hover:text-accent'
+              }`}
+            >
+              {libelle}
+            </button>
           ))}
-        </select>
+        </div>
+
+        {groupement === 'composante' ? (
+          <select
+            aria-label="Composante"
+            value={filtres.composante ?? ''}
+            onChange={(e) => definir({ composante: e.target.value, activite: null, ligne: null })}
+            className="w-full rounded-[var(--radius-controle)] border border-border bg-surface px-2.5 py-1.5 text-sm sm:w-72"
+          >
+            <option value="">Toutes les composantes</option>
+            {(data?.options.composantes ?? []).map((c) => (
+              <option key={c.uuid} value={c.uuid}>
+                {c.code} — {c.libelle}
+              </option>
+            ))}
+          </select>
+        ) : (
+          <select
+            aria-label="Sectoriel"
+            value={filtres.structure ?? ''}
+            onChange={(e) => definir({ structure: e.target.value, activite: null, ligne: null })}
+            className="w-full rounded-[var(--radius-controle)] border border-border bg-surface px-2.5 py-1.5 text-sm sm:w-72"
+          >
+            <option value="">Tous les sectoriels</option>
+            {(data?.options.structures ?? []).map((s) => (
+              <option key={s.uuid} value={s.uuid}>
+                {s.sigle} — {s.libelle}
+              </option>
+            ))}
+          </select>
+        )}
 
         <select
           aria-label="Activité"
@@ -174,7 +233,7 @@ export function Execution() {
               ...(data?.options.lignes ?? []).map((l) => ({ value: l.uuid, label: `${l.activiteCode} — ${l.libelle}` })),
             ]}
             valeur={filtres.ligne ?? ''}
-            onChange={(uuid) => definir({ ligne: uuid, composante: null, activite: null })}
+            onChange={(uuid) => definir({ ligne: uuid, composante: null, structure: null, activite: null })}
             placeholder="Rechercher une ligne (RNOCB, ENES…)"
           />
         </div>
@@ -236,10 +295,10 @@ export function Execution() {
                   <li key={l.uuid}>
                     <button
                       type="button"
-                      disabled={data.niveau === 'ligne'}
+                      disabled={data.niveau === 'ligne' || l.uuid === ''}
                       onClick={() => approfondir(l)}
                       className="grid w-full grid-cols-1 gap-1.5 rounded-[var(--radius-controle)] p-1.5 text-left transition-colors enabled:hover:bg-hover sm:grid-cols-[minmax(0,16rem)_1fr] sm:gap-4"
-                      title={data.niveau === 'ligne' ? undefined : 'Voir le détail'}
+                      title={data.niveau === 'ligne' || l.uuid === '' ? undefined : 'Voir le détail'}
                     >
                       <span className="min-w-0 text-sm">
                         {data.niveau !== 'ligne' && <span className="chiffres mr-1.5 text-muted">{l.code}</span>}

@@ -262,6 +262,10 @@ final class ExportDonneesController
             $periode = $debut->format('m/Y');
         }
 
+        $groupement = ExecutionSyntheseReader::GROUPEMENT_STRUCTURE === $request->query->get('groupement')
+            ? ExecutionSyntheseReader::GROUPEMENT_STRUCTURE
+            : ExecutionSyntheseReader::GROUPEMENT_COMPOSANTE;
+
         $donnees = $this->executionReader->lire(
             (int) $projet->getId(),
             (int) $exercice->getId(),
@@ -270,20 +274,36 @@ final class ExportDonneesController
             $this->uuidOuNull((string) $request->query->get('composante', ''))?->toRfc4122(),
             $this->uuidOuNull((string) $request->query->get('activite', ''))?->toRfc4122(),
             $this->uuidOuNull((string) $request->query->get('ligne', ''))?->toRfc4122(),
+            $this->uuidOuNull((string) $request->query->get('structure', ''))?->toRfc4122(),
+            $groupement,
         );
-        $niveau = ['composante' => 'Composante', 'activite' => 'Activité', 'ligne' => 'Ligne du PTBA'][$donnees['niveau']];
+        $niveau = [
+            'composante' => 'Composante',
+            'structure' => 'Sectoriel',
+            'activite' => 'Activité',
+            'ligne' => 'Ligne du PTBA',
+        ][$donnees['niveau']];
         $lignes = array_map(fn (array $l) => $this->ligneExecution($l['code'], $l['libelle'], $l), $donnees['lignes']);
         $lignes[] = $this->ligneExecution('', 'Total', $donnees['totaux']);
 
+        $axe = 'structure' === $donnees['niveau'] ? 'Sigle' : 'Code';
+        $titre = ExecutionSyntheseReader::GROUPEMENT_STRUCTURE === $groupement
+            ? "Exécution physique et financière par sectoriel — {$periode}"
+            : "Exécution physique et financière — {$periode}";
+
         return (new TableurExport($periode))
-            ->feuille('Exécution', "Exécution physique et financière — {$periode}", [
-                ['Code', TableurExport::TEXTE, 10], [$niveau, TableurExport::TEXTE, 50], ['Lignes', TableurExport::ENTIER, 10],
+            ->feuille('Exécution', $titre, [
+                [$axe, TableurExport::TEXTE, 10], [$niveau, TableurExport::TEXTE, 50], ['Lignes', TableurExport::ENTIER, 10],
                 ['Réalisées', TableurExport::ENTIER, 10], ['Exécution physique', TableurExport::TAUX, 14], ['Avancement moyen', TableurExport::TAUX, 14],
                 ['Budget (FCFA)', TableurExport::FCFA, 18], ['Engagé (FCFA)', TableurExport::FCFA, 18], ['Dépensé (FCFA)', TableurExport::FCFA, 18],
                 ['Engagé sur la période', TableurExport::FCFA, 18], ['Dépensé sur la période', TableurExport::FCFA, 18],
                 ["Taux d'engagement", TableurExport::TAUX, 14], ['Exécution financière', TableurExport::TAUX, 14], ['Taux de décaissement', TableurExport::TAUX, 14],
             ], $lignes)
-            ->reponse('execution-'.str_replace([' ', '/'], '-', $periode).'.xlsx');
+            ->reponse(\sprintf(
+                'execution%s-%s.xlsx',
+                ExecutionSyntheseReader::GROUPEMENT_STRUCTURE === $groupement ? '-par-sectoriel' : '',
+                str_replace([' ', '/'], '-', $periode),
+            ));
     }
 
     #[Route('/indicateurs/{uuid}.xlsx', name: 'app_export_donnees_indicateur', methods: ['GET'], requirements: ['uuid' => '[0-9a-fA-F-]{36}'])]

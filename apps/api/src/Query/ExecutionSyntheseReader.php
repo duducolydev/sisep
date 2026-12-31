@@ -16,6 +16,13 @@ use Symfony\Bundle\SecurityBundle\Security;
  * octobre 2026), filtrable par période (année, trimestre, mois) et par
  * composante ou activité.
  *
+ * Deux axes de regroupement depuis le 31/12/2026 : par **composante**, qui
+ * suit la structure du PTBA, ou par **sectoriel** — la structure responsable,
+ * celle de la ligne si elle en désigne une, celle de l'activité sinon, la
+ * règle même de PorteeActiviteSql. C'est l'axe que demandait l'UGP pour un
+ * rapport mensuel « par sectoriels/responsables », et c'est celui des alertes
+ * trimestrielles : les deux doivent donner les mêmes chiffres.
+ *
  * Exécution physique — « nombre d'activités réalisées sur le nombre total ».
  * L'unité comptée est la ligne du PTBA (sous-activité) ; une activité sans
  * ligne compte pour une unité. Une unité est réalisée quand toutes ses
@@ -37,6 +44,9 @@ use Symfony\Bundle\SecurityBundle\Security;
  */
 final class ExecutionSyntheseReader
 {
+    public const GROUPEMENT_COMPOSANTE = 'composante';
+    public const GROUPEMENT_STRUCTURE = 'structure';
+
     public function __construct(
         private readonly Connection $connection,
         private readonly Security $security,
@@ -55,7 +65,10 @@ final class ExecutionSyntheseReader
         ?string $composanteUuid,
         ?string $activiteUuid,
         ?string $ligneUuid = null,
+        ?string $structureUuid = null,
+        string $groupement = self::GROUPEMENT_COMPOSANTE,
     ): array {
+        $parSectoriel = self::GROUPEMENT_STRUCTURE === $groupement;
         $activites = $this->activites($projetId);
         $lignesConsultables = [] === $activites ? [] : $this->connection->fetchAllAssociative(
             'SELECT sa.uuid, sa.libelle, a.uuid AS activite_uuid, a.code AS activite_code
@@ -78,6 +91,9 @@ final class ExecutionSyntheseReader
                 'code' => $a['code'],
                 'libelle' => $a['libelle'],
                 'composanteUuid' => $a['composante_uuid'],
+                // Les sectoriels concernés, pour que l'écran ne propose pas,
+                // sous un sectoriel donné, une activité où il n'a rien.
+                'structuresUuid' => '' === $a['structures_uuid'] ? [] : explode(',', (string) $a['structures_uuid']),
             ], $activites),
             // Recherche directe d'une ligne par son nom (RNOCB, ENES, RGE…).
             'lignes' => array_map(static fn (array $l) => [
@@ -86,9 +102,13 @@ final class ExecutionSyntheseReader
                 'activiteUuid' => $l['activite_uuid'],
                 'activiteCode' => $l['activite_code'],
             ], $lignesConsultables),
+            // Sectoriels : seulement ceux qui portent une activité ou une ligne
+            // du périmètre consultable — proposer les 40 structures du projet
+            // quand 12 seulement ont des activités n'aide personne.
+            'structures' => $this->structuresDuPerimetre($activites),
         ];
 
-        $niveau = 'composante';
+        $niveau = $parSectoriel ? 'structure' : 'composante';
         $ligneChoisie = null;
         if (null !== $ligneUuid) {
             foreach ($lignesConsultables as $ligne) {
@@ -102,7 +122,13 @@ final class ExecutionSyntheseReader
         } elseif (null !== $activiteUuid) {
             $activites = array_values(array_filter($activites, static fn (array $a) => $a['uuid'] === $activiteUuid));
             $niveau = 'ligne';
-        } elseif (null !== $composanteUuid) {
+        } elseif ($parSectoriel && null !== $structureUuid) {
+            // Un sectoriel choisi : ses activités, puis ses seules lignes —
+            // le PTBA confie souvent des lignes d'une même activité à
+            // plusieurs directions, et un sectoriel ne répond que des siennes.
+            $activites = array_values(array_filter($activites, static fn (array $a) => \in_array($structureUuid, explode(',', (string) $a['structures_uuid']), true)));
+            $niveau = 'activite';
+        } elseif (!$parSectoriel && null !== $composanteUuid) {
             $activites = array_values(array_filter($activites, static fn (array $a) => $a['composante_uuid'] === $composanteUuid));
             $niveau = 'activite';
         }
@@ -111,12 +137,20 @@ final class ExecutionSyntheseReader
         if (null !== $ligneUuid) {
             $unites = array_values(array_filter($unites, static fn (array $u) => $u['uuid'] === $ligneUuid));
         }
+        if ($parSectoriel && null !== $structureUuid) {
+            $unites = array_values(array_filter($unites, static fn (array $u) => $u['structure_uuid'] === $structureUuid));
+        }
 
         // Regroupement au niveau du dessous de la sélection.
         $groupes = [];
         foreach ($unites as $unite) {
             [$cle, $code, $libelle] = match ($niveau) {
                 'composante' => [$unite['composante_uuid'], $unite['composante_code'], $unite['composante_libelle']],
+                'structure' => [
+                    $unite['structure_uuid'] ?? '',
+                    $unite['structure_sigle'] ?? '—',
+                    $unite['structure_libelle'] ?? 'Sans sectoriel responsable',
+                ],
                 'activite' => [$unite['activite_uuid'], $unite['activite_code'], $unite['activite_libelle']],
                 default => [$unite['uuid'], $unite['code'], $unite['libelle']],
             };
@@ -199,7 +233,11 @@ final class ExecutionSyntheseReader
 
         $lignesParActivite = [];
         foreach ($this->connection->fetchAllAssociative(
-            'SELECT id, uuid, activite_id, libelle FROM sous_activites WHERE activite_id IN (?) AND supprime_le IS NULL ORDER BY ordre, id',
+            'SELECT sa.id, sa.uuid, sa.activite_id, sa.libelle,
+                    st.uuid AS structure_uuid, st.sigle AS structure_sigle, st.denomination AS structure_libelle
+             FROM sous_activites sa
+             LEFT JOIN structures st ON st.id = sa.structure_responsable_id
+             WHERE sa.activite_id IN (?) AND sa.supprime_le IS NULL ORDER BY sa.ordre, sa.id',
             [$activiteIds],
             $types,
         ) as $ligne) {
@@ -227,6 +265,13 @@ final class ExecutionSyntheseReader
         $unites = [];
         foreach ($activites as $a) {
             $id = (int) $a['id'];
+            // Le sectoriel de l'activité ; une ligne qui en désigne un autre
+            // l'emporte pour elle seule (règle de PorteeActiviteSql).
+            $sectorielActivite = [
+                'structure_uuid' => $a['structure_uuid'],
+                'structure_sigle' => $a['structure_sigle'],
+                'structure_libelle' => $a['structure_libelle'],
+            ];
             $contexte = [
                 'composante_uuid' => $a['composante_uuid'],
                 'composante_code' => $a['composante_code'],
@@ -240,6 +285,7 @@ final class ExecutionSyntheseReader
             if ([] === $lignes) {
                 $unites[] = [
                     ...$contexte,
+                    ...$sectorielActivite,
                     'uuid' => $a['uuid'],
                     'code' => $a['code'],
                     'libelle' => $a['libelle'],
@@ -253,6 +299,11 @@ final class ExecutionSyntheseReader
             foreach ($lignes as $ligne) {
                 $unites[] = [
                     ...$contexte,
+                    ...(null !== $ligne['structure_uuid'] ? [
+                        'structure_uuid' => $ligne['structure_uuid'],
+                        'structure_sigle' => $ligne['structure_sigle'],
+                        'structure_libelle' => $ligne['structure_libelle'],
+                    ] : $sectorielActivite),
                     'uuid' => $ligne['uuid'],
                     'code' => $a['code'],
                     'libelle' => $ligne['libelle'],
@@ -266,6 +317,7 @@ final class ExecutionSyntheseReader
             if (null !== $propres && array_sum($propres) > 0) {
                 $unites[] = [
                     ...$contexte,
+                    ...$sectorielActivite,
                     'uuid' => $a['uuid'],
                     'code' => $a['code'],
                     'libelle' => $a['libelle'].' (hors lignes)',
@@ -396,16 +448,83 @@ final class ExecutionSyntheseReader
             array_push($types, ArrayParameterType::INTEGER, ArrayParameterType::INTEGER);
         }
 
-        return $this->connection->fetchAllAssociative(
+        // `structures_uuid` liste les sectoriels concernés par l'activité : le
+        // sien, plus ceux de ses lignes. Même règle que PorteeActiviteSql, qui
+        // la pose pour la portée — ici elle sert à filtrer sur un sectoriel
+        // sans perdre une activité dont il ne tient qu'une ligne.
+        $activites = $this->connection->fetchAllAssociative(
             'SELECT a.id, a.uuid, a.code, a.libelle,
-                    c.uuid AS composante_uuid, c.code AS composante_code, c.libelle AS composante_libelle
+                    c.uuid AS composante_uuid, c.code AS composante_code, c.libelle AS composante_libelle,
+                    st.uuid AS structure_uuid, st.sigle AS structure_sigle, st.denomination AS structure_libelle,
+                    (SELECT GROUP_CONCAT(DISTINCT s2.uuid)
+                       FROM sous_activites sa2
+                       LEFT JOIN structures s2 ON s2.id = sa2.structure_responsable_id
+                      WHERE sa2.activite_id = a.id AND sa2.supprime_le IS NULL) AS structures_lignes_uuid
              FROM activites a
              JOIN sous_composantes sc ON sc.id = a.sous_composante_id AND sc.supprime_le IS NULL
              JOIN composantes c ON c.id = sc.composante_id AND c.supprime_le IS NULL
+             LEFT JOIN structures st ON st.id = a.structure_responsable_id
              WHERE c.projet_id = ? AND a.supprime_le IS NULL'.$condition.'
              ORDER BY c.ordre, c.code, sc.ordre, sc.code, a.ordre, a.code',
             $parametres,
             $types,
         );
+
+        return array_map(static function (array $a): array {
+            $uuids = array_filter(array_merge(
+                [(string) ($a['structure_uuid'] ?? '')],
+                explode(',', (string) ($a['structures_lignes_uuid'] ?? '')),
+            ), static fn (string $uuid) => '' !== $uuid);
+            $a['structures_uuid'] = implode(',', array_unique($uuids));
+
+            return $a;
+        }, $activites);
+    }
+
+    /**
+     * Sectoriels du périmètre consultable, triés par sigle, avec en dernier la
+     * mention des unités sans responsable — elles existent (une activité dont
+     * la structure a été supprimée) et doivent rester atteignables.
+     *
+     * @param list<array<string, mixed>> $activites
+     *
+     * @return list<array{uuid: string, sigle: string, libelle: string}>
+     */
+    private function structuresDuPerimetre(array $activites): array
+    {
+        $structures = [];
+        foreach ($activites as $a) {
+            foreach (explode(',', (string) $a['structures_uuid']) as $uuid) {
+                if ('' === $uuid) {
+                    continue;
+                }
+                $structures[$uuid] ??= [
+                    'uuid' => $uuid,
+                    'sigle' => $uuid === $a['structure_uuid'] ? (string) $a['structure_sigle'] : '',
+                    'libelle' => $uuid === $a['structure_uuid'] ? (string) $a['structure_libelle'] : '',
+                ];
+            }
+        }
+
+        // Les sigles des structures qui ne portent que des lignes ne sont pas
+        // dans la ligne de l'activité : une lecture les complète.
+        $manquants = array_keys(array_filter($structures, static fn (array $s) => '' === $s['sigle']));
+        if ([] !== $manquants) {
+            foreach ($this->connection->fetchAllAssociative(
+                'SELECT uuid, sigle, denomination FROM structures WHERE uuid IN (?)',
+                [$manquants],
+                [ArrayParameterType::STRING],
+            ) as $structure) {
+                $structures[(string) $structure['uuid']] = [
+                    'uuid' => (string) $structure['uuid'],
+                    'sigle' => (string) $structure['sigle'],
+                    'libelle' => (string) $structure['denomination'],
+                ];
+            }
+        }
+
+        uasort($structures, static fn (array $x, array $y) => strcmp($x['sigle'], $y['sigle']));
+
+        return array_values($structures);
     }
 }

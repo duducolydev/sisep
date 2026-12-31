@@ -27,18 +27,24 @@ export interface LigneExecutionSynthese extends MesuresExecution {
   libelle: string
 }
 
+/** Axe de regroupement : la structure du PTBA, ou le sectoriel responsable. */
+export type GroupementExecution = 'composante' | 'structure'
+
 export interface ExecutionSynthese {
   exercice: number
   periode: { debut: string; fin: string }
+  groupement: GroupementExecution
   /** Niveau du détail : un cran sous la sélection. */
-  niveau: 'composante' | 'activite' | 'ligne'
+  niveau: 'composante' | 'structure' | 'activite' | 'ligne'
   totaux: MesuresExecution
   lignes: LigneExecutionSynthese[]
   options: {
     composantes: { uuid: string; code: string; libelle: string }[]
-    activites: { uuid: string; code: string; libelle: string; composanteUuid: string }[]
+    activites: { uuid: string; code: string; libelle: string; composanteUuid: string; structuresUuid: string[] }[]
     /** Lignes du PTBA consultables, pour la recherche directe par nom (RNOCB, ENES…). */
     lignes: { uuid: string; libelle: string; activiteUuid: string; activiteCode: string }[]
+    /** Sectoriels qui portent au moins une activité ou une ligne du périmètre. */
+    structures: { uuid: string; sigle: string; libelle: string }[]
   }
 }
 
@@ -49,6 +55,8 @@ export interface FiltresExecution {
   composante?: string
   activite?: string
   ligne?: string
+  structure?: string
+  groupement?: GroupementExecution
 }
 
 export const executionQueryOptions = (projetUuid: string | undefined, filtres: FiltresExecution) =>

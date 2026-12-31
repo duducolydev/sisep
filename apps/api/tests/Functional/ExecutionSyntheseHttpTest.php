@@ -102,6 +102,63 @@ final class ExecutionSyntheseHttpTest extends WebTestCase
         }
     }
 
+    /**
+     * Regroupement par sectoriel (demande de l'UGP du 31/12/2026) : l'axe que
+     * suit le rapport mensuel « par sectoriels/responsables », et celui des
+     * alertes trimestrielles. Une ligne confiée à une autre direction que son
+     * activité est comptée chez elle, pas chez l'activité : sans cela, le
+     * rapport attribuerait à une direction l'exécution d'une autre.
+     */
+    public function testRegroupementParSectoriel(): void
+    {
+        [$client, $f] = $this->demarrer();
+
+        try {
+            $url = \sprintf('/api/v1/projets/%s/execution?exercice=2026', $f['projet']->getUuid()->toRfc4122());
+
+            $client->request('GET', $url.'&groupement=structure');
+            self::assertResponseIsSuccessful();
+            $synthese = $this->corps($client);
+            self::assertSame('structure', $synthese['groupement']);
+            self::assertSame('structure', $synthese['niveau']);
+
+            // TST-EXE porte RNOCB et l'activité sans ligne ; TST-EXE2 la seule
+            // ligne ENES, que son activité ne lui avait pas confiée.
+            $parSigle = array_column($synthese['lignes'], null, 'code');
+            self::assertSame(['TST-EXE', 'TST-EXE2'], array_keys($parSigle));
+            self::assertSame(2, $parSigle['TST-EXE']['unites']);
+            self::assertSame(1_000_000, $parSigle['TST-EXE']['budget']);
+            self::assertSame(300_000, $parSigle['TST-EXE']['depense']);
+            self::assertSame(1, $parSigle['TST-EXE2']['unites']);
+            self::assertSame(0, $parSigle['TST-EXE2']['budget']);
+            self::assertNull($parSigle['TST-EXE2']['tauxExecution'], 'Division par zéro : null, jamais 0.');
+
+            // Les totaux ne bougent pas d'un axe à l'autre : ce sont les mêmes
+            // unités, autrement réparties.
+            self::assertSame(3, $synthese['totaux']['unites']);
+            self::assertSame(1_000_000, $synthese['totaux']['budget']);
+
+            // Le périmètre ne propose que les sectoriels qui y portent
+            // quelque chose, triés par sigle.
+            self::assertSame(['TST-EXE', 'TST-EXE2'], array_column($synthese['options']['structures'], 'sigle'));
+
+            // Un sectoriel choisi : ses activités, et ses seules lignes.
+            $client->request('GET', $url.'&groupement=structure&structure='.$f['autreStructure']->getUuid()->toRfc4122());
+            $detail = $this->corps($client);
+            self::assertSame('activite', $detail['niveau']);
+            self::assertCount(1, $detail['lignes'], "Seule l'activité dont TST-EXE2 tient une ligne.");
+            self::assertSame(1, $detail['totaux']['unites'], 'ENES seule : RNOCB appartient à TST-EXE.');
+            self::assertSame(0, $detail['totaux']['depense']);
+
+            // Le regroupement par composante reste inchangé.
+            $client->request('GET', $url);
+            self::assertSame('composante', $this->corps($client)['groupement']);
+            self::assertSame('composante', $this->corps($client)['niveau']);
+        } finally {
+            $this->rollback();
+        }
+    }
+
     /** @return array{0: KernelBrowser, 1: array<string, mixed>} */
     private function demarrer(): array
     {
@@ -144,8 +201,14 @@ final class ExecutionSyntheseHttpTest extends WebTestCase
         $rnocb = new SousActivite($activiteLignes, 'RNOCB');
         $rnocb->setOrdre(1);
         $this->em->persist($rnocb);
+        // ENES relève d'une autre direction que son activité : c'est le cas
+        // courant au PTBA, et celui qui distingue le regroupement par
+        // sectoriel du regroupement par composante.
+        $autreStructure = new Structure('TST-EXE2', 'Autre direction de test', TypeStructure::DIRECTION_ANSD);
+        $this->em->persist($autreStructure);
         $enes = new SousActivite($activiteLignes, 'ENES');
         $enes->setOrdre(2);
+        $enes->setStructureResponsable($autreStructure);
         $this->em->persist($enes);
 
         foreach (['Recrutement', 'Dénombrement'] as $i => $libelle) {
@@ -180,6 +243,8 @@ final class ExecutionSyntheseHttpTest extends WebTestCase
             'composante' => $composante,
             'activiteLignes' => $activiteLignes,
             'rnocb' => $rnocb,
+            'structure' => $structure,
+            'autreStructure' => $autreStructure,
         ]];
     }
 

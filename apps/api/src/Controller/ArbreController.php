@@ -113,10 +113,18 @@ final class ArbreController
         $composante = $this->uuidOuNull((string) $request->query->get('composante', ''))?->toRfc4122();
         $activite = $this->uuidOuNull((string) $request->query->get('activite', ''))?->toRfc4122();
         $ligne = $this->uuidOuNull((string) $request->query->get('ligne', ''))?->toRfc4122();
+        $structure = $this->uuidOuNull((string) $request->query->get('structure', ''))?->toRfc4122();
+        // Axe de regroupement : par composante (défaut, structure du PTBA) ou
+        // par sectoriel responsable. Une valeur inconnue retombe sur le défaut
+        // plutôt que de renvoyer une erreur — l'écran reste utilisable.
+        $groupement = ExecutionSyntheseReader::GROUPEMENT_STRUCTURE === $request->query->get('groupement')
+            ? ExecutionSyntheseReader::GROUPEMENT_STRUCTURE
+            : ExecutionSyntheseReader::GROUPEMENT_COMPOSANTE;
 
         return new JsonResponse([
             'exercice' => $annee,
-            ...$this->executionSyntheseReader->lire((int) $projet->getId(), (int) $exercice->getId(), $debut, $fin, $composante, $activite, $ligne),
+            'groupement' => $groupement,
+            ...$this->executionSyntheseReader->lire((int) $projet->getId(), (int) $exercice->getId(), $debut, $fin, $composante, $activite, $ligne, $structure, $groupement),
         ]);
     }
 
