@@ -23,7 +23,7 @@ final class ModeleImportEngagementsTest extends KernelTestCase
 {
     /**
      * Ligne 2 de l'onglet « Engagement jan.2024 - oct.2026 » du classeur
-     * « SISEP - Engagements de jan. 2024 à oct. 2026.xlsx ».
+     * « SISEP - Engagements et dépenses de jan. 2024 à oct. 2026 ».
      */
     private const ENTETES_SOURCE = [
         'Composante',
@@ -37,8 +37,18 @@ final class ModeleImportEngagementsTest extends KernelTestCase
         'Nature',
         'Montant (FCFA)',
         "Date d'engagement",
-        'Engagement : Référence marché (optionnel)',
+        'Dépense : Montant (FCFA)',
+        'Date de dépense',
+        'Référence de paiement (optionnel)',
     ];
+
+    /**
+     * La référence de marché n'existe pas dans l'extrait de la comptabilité.
+     * Elle est conservée **en dernier** pour que les fichiers qui en portent
+     * une continuent de l'importer, sans décaler les colonnes de l'extrait
+     * collé sous la ligne de titres.
+     */
+    private const ENTETES_SUPPLEMENTAIRES = ['Engagement : Référence marché (optionnel)'];
 
     public function testLesEntetesDuModeleSontCellesDuClasseurSource(): void
     {
@@ -47,7 +57,7 @@ final class ModeleImportEngagementsTest extends KernelTestCase
 
         $classeur = $container->get(ModeleImportXlsx::class)->construire($container->get(ImportEngagements::class));
 
-        self::assertSame(self::ENTETES_SOURCE, $this->entetes($classeur));
+        self::assertSame([...self::ENTETES_SOURCE, ...self::ENTETES_SUPPLEMENTAIRES], $this->entetes($classeur));
     }
 
     /**

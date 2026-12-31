@@ -47,6 +47,8 @@ final class ImportBudgetHttpTest extends WebTestCase
 {
     private const MOT_DE_PASSE = 'MotDePasseValide123!';
     private const ENTETES_ENGAGEMENTS = ['Ligne budgétaire', 'Référence', 'Nature', 'Montant (FCFA)', 'Date d\'engagement', 'Exercice', 'Observations'];
+    /** Le modèle du 30/12/2026 : l'engagement et la dépense qui le solde, sur la même ligne. */
+    private const ENTETES_EXTRAIT = ['Ligne', 'Nature', 'Montant (FCFA)', 'Date d\'engagement', 'Oppération', 'Dépense : Montant (FCFA)', 'Date de dépense', 'Référence de paiement (optionnel)'];
     private const ENTETES_DEPENSES = ['Référence de l\'engagement', 'Montant (FCFA)', 'Date de paiement', 'Référence du paiement', 'Exercice de l\'engagement'];
 
     private EntityManagerInterface $em;
@@ -413,6 +415,118 @@ final class ImportBudgetHttpTest extends WebTestCase
                 ['lignes' => 6, 'creations' => 0, 'misesAJour' => 0, 'existantes' => 3, 'doublons' => 0, 'neutralisees' => 2, 'erreurs' => 1],
                 $this->corps($client)['resume'],
             );
+        } finally {
+            $this->rollback();
+        }
+    }
+
+    /**
+     * L'extrait de la comptabilité porte depuis le 30/12/2026 la dépense qui
+     * solde chaque engagement, sur la même ligne — et des décaissements sans
+     * engagement préalable, colonne « Montant » à 0.
+     */
+    public function testUnExtraitQuiPorteLesDepenses(): void
+    {
+        [$client, $f] = $this->demarrer();
+
+        try {
+            $annee = $f['annee'];
+            $date = "15/03/{$annee}";
+            $this->connecter($client, 'rse@example.test');
+
+            $fichier = fn (): UploadedFile => $this->classeur([
+                self::ENTETES_EXTRAIT,
+                // Engagement soldé en totalité.
+                ['9.1.1', 'Fournitures', '400000', $date, 'TABLETTES', '400000', "20/03/{$annee}", 'CHQ-1'],
+                // Engagement payé en partie : le reste à payer subsiste.
+                ['9.1.1', 'Fournitures', '600000', $date, 'MOBILIER', '250000', "22/03/{$annee}", 'CHQ-2'],
+                // Engagement sans paiement : rien à rattacher.
+                ['9.1.1', 'Fournitures', '100000', $date, 'FOURNITURES DE BUREAU', '', '', ''],
+                // Décaissement sans engagement préalable : régularisation.
+                ['9.1.1', 'Salaire', '0', $date, 'CSS/PRESTATIONS FAMILIALES', '17640', "25/03/{$annee}", 'BQ-9'],
+                // Montant de dépense sans date : la ligne est à corriger.
+                ['9.1.1', 'Atelier', '50000', $date, 'ATELIER', '50000', '', ''],
+                // Engagement à 0 sans dépense : rien à enregistrer.
+                ['9.1.1', 'Atelier', '0', $date, 'LIGNE VIDE', '', '', ''],
+            ]);
+
+            $client->request('POST', '/api/v1/imports/engagements', files: ['fichier' => $fichier()]);
+            self::assertResponseIsSuccessful();
+            $apercu = $this->corps($client);
+            self::assertSame(
+                ['creation', 'creation', 'creation', 'creation', 'erreur', 'erreur'],
+                array_column($apercu['lignes'], 'statut'),
+            );
+            $messages = static fn (int $i): string => implode(' | ', $apercu['lignes'][$i]['messages']);
+            self::assertStringContainsString('Dépense de', $messages(0));
+            self::assertStringContainsString('régularisation', $messages(3), 'Un engagement à 0 payé devient un engagement du montant payé.');
+            self::assertStringContainsString('sans date', $messages(4));
+            self::assertStringContainsString('rien à enregistrer', $messages(5));
+
+            $client->request('POST', '/api/v1/imports/engagements', parameters: ['confirmer' => '1'], files: ['fichier' => $fichier()]);
+            self::assertResponseStatusCodeSame(201);
+            $this->em->clear();
+
+            $depenses = $this->em->getRepository(Depense::class)->findAll();
+            self::assertCount(3, $depenses, 'Une dépense par ligne qui en porte une.');
+            foreach ($depenses as $depense) {
+                self::assertSame(StatutEcriture::VALIDE, $depense->getStatut(), 'Le RSE valide ses propres écritures.');
+                self::assertSame(StatutEcriture::VALIDE, $depense->getEngagement()->getStatut());
+            }
+
+            $regularisation = $this->em->getRepository(Engagement::class)->findOneBy(['observations' => 'CSS/PRESTATIONS FAMILIALES']);
+            self::assertNotNull($regularisation);
+            self::assertSame(17_640, $regularisation->getMontant()->versFcfa(), "L'engagement vaut exactement ce qui a été payé.");
+
+            // Réimporté, le même fichier ne recrée ni engagement ni dépense.
+            $client->request('POST', '/api/v1/imports/engagements', parameters: ['confirmer' => '1'], files: ['fichier' => $fichier()]);
+            self::assertResponseStatusCodeSame(201);
+            self::assertSame(0, $this->corps($client)['resume']['creations']);
+            self::assertSame(4, $this->corps($client)['resume']['existantes']);
+            $this->em->clear();
+            self::assertCount(3, $this->em->getRepository(Depense::class)->findAll());
+        } finally {
+            $this->rollback();
+        }
+    }
+
+    /**
+     * Le cas qui a motivé le nouveau modèle : l'historique des engagements
+     * est déjà chargé, et le fichier n'apporte que les paiements. Sans
+     * rattachement à l'engagement en place, ces dépenses n'entreraient
+     * jamais.
+     */
+    public function testLesDepensesSeRattachentAUnEngagementDejaImporte(): void
+    {
+        [$client, $f] = $this->demarrer();
+
+        try {
+            $annee = $f['annee'];
+            $date = "15/03/{$annee}";
+            $this->connecter($client, 'rse@example.test');
+
+            $sansDepense = fn (): UploadedFile => $this->classeur([
+                self::ENTETES_EXTRAIT,
+                ['9.1.1', 'Fournitures', '400000', $date, 'TABLETTES', '', '', ''],
+            ]);
+            $avecDepense = fn (): UploadedFile => $this->classeur([
+                self::ENTETES_EXTRAIT,
+                ['9.1.1', 'Fournitures', '400000', $date, 'TABLETTES', '400000', "20/03/{$annee}", 'CHQ-1'],
+            ]);
+
+            $client->request('POST', '/api/v1/imports/engagements', parameters: ['confirmer' => '1'], files: ['fichier' => $sansDepense()]);
+            self::assertResponseStatusCodeSame(201);
+            $this->em->clear();
+            self::assertCount(0, $this->em->getRepository(Depense::class)->findAll());
+
+            $client->request('POST', '/api/v1/imports/engagements', parameters: ['confirmer' => '1'], files: ['fichier' => $avecDepense()]);
+            self::assertResponseStatusCodeSame(201);
+            $resume = $this->corps($client)['resume'];
+            self::assertSame(0, $resume['creations']);
+            self::assertSame(1, $resume['misesAJour'], "L'engagement est déjà là : seule la dépense est ajoutée.");
+            $this->em->clear();
+            self::assertCount(1, $this->em->getRepository(Depense::class)->findAll());
+            self::assertCount(1, $this->em->getRepository(Engagement::class)->findAll(), "L'engagement n'est pas dupliqué.");
         } finally {
             $this->rollback();
         }

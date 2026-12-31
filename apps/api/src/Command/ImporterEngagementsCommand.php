@@ -356,6 +356,33 @@ final class ImporterEngagementsCommand extends Command
                 Montant::fromFcfa((int) $l['total'])->formater(),
             ], $etat),
         );
+
+        // Depuis que l'extrait porte les paiements, le bilan serait trompeur
+        // sans eux : un import peut créer zéro engagement et des centaines de
+        // dépenses, quand il ne fait qu'enrichir un historique déjà chargé.
+        /** @var list<array{annee: int, statut: string, lignes: int, total: string}> $decaisse */
+        $decaisse = $this->em->getConnection()->fetchAllAssociative(
+            'SELECT x.annee, d.statut, COUNT(*) AS lignes, SUM(d.montant) AS total
+             FROM depenses d
+             JOIN engagements e ON e.id = d.engagement_id
+             JOIN exercices x ON x.id = e.exercice_id
+             WHERE d.supprime_le IS NULL
+             GROUP BY x.annee, d.statut ORDER BY x.annee, d.statut',
+        );
+        if ([] === $decaisse) {
+            return;
+        }
+
+        $io->section('Dépenses en base, par exercice de leur engagement');
+        $io->table(
+            ['Exercice', 'Statut', 'Lignes', 'Montant'],
+            array_map(static fn (array $l) => [
+                (string) $l['annee'],
+                (string) $l['statut'],
+                (string) $l['lignes'],
+                Montant::fromFcfa((int) $l['total'])->formater(),
+            ], $decaisse),
+        );
     }
 
     private function exerciceDejaDote(Exercice $exercice): bool

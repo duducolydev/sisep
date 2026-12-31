@@ -125,8 +125,8 @@ export function Budget() {
           avecMiseAJour={false}
           aide={
             importOuvert === 'engagements'
-              ? "Les engagements arrivent en brouillon, à valider par une autre personne. Chacun a une référence unique dans l'exercice : c'est elle qui rattache ensuite les dépenses."
-              : "Importez d'abord les engagements : chaque dépense s'y rattache par la référence de l'engagement. Les dépenses arrivent en brouillon, à valider par une autre personne."
+              ? "Une ligne du modèle porte un engagement et, si elle est renseignée, la dépense qui l'a soldé. Les écritures arrivent en brouillon, à valider par une autre personne ; relancer le même fichier n'ajoute rien, et un fichier enrichi des paiements rattache les dépenses aux engagements déjà présents."
+              : "Pour un fichier qui ne porte que des paiements, sans les engagements : chaque dépense s'y rattache par la référence de l'engagement. Les dépenses arrivent en brouillon, à valider par une autre personne."
           }
           onFermer={() => setImportOuvert(null)}
           onImporte={async () => {

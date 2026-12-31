@@ -24,7 +24,11 @@ CLASSEURS="docs/SISEP_-_Système_d’Information_et_de_Suivi-Évaluation_du_PHAS
 PTBA="$CLASSEURS/PTBA-2026_Révisé-soumis-DG_17 mars 2026 - v19-05-26.xlsx"
 CONTACTS="$CLASSEURS/PHASAOC -  Contacts des Points Focaux 2026.xlsx"
 PERSONNEL="$CLASSEURS/Situation du personnel en 2026.xlsx"
-ENGAGEMENTS="$CLASSEURS/SISEP - Engagements de jan. 2024 à oct. 2026.xlsx"
+# Le classeur porte les engagements et, depuis le 30/12/2026, les dépenses
+# qui les soldent. Le plus récent fait foi : le nom change à chaque version
+# livrée par la comptabilité, on prend donc le dernier par ordre naturel
+# plutôt qu'un nom figé qu'il faudrait corriger ici à chaque fois.
+ENGAGEMENTS=$(ls -1 "$CLASSEURS"/SISEP\ -\ Engagements*.xlsx 2>/dev/null | sort | tail -n 1 || true)
 
 etape() { printf '\n\033[1;34m==> %s\033[0m\n' "$1"; }
 echec() { printf '\n\033[1;31mERREUR : %s\033[0m\n' "$1" >&2; exit 1; }
@@ -146,8 +150,8 @@ if [ "$BASE_VIDE" = "0" ] || [ "$RECHARGER_DONNEES" = "1" ]; then
     # d'une valeur par défaut.
     AUTEUR_ENGAGEMENTS=$(valeur_env SISEP_AUTEUR_ENGAGEMENTS)
     AUTEUR_ENGAGEMENTS=${AUTEUR_ENGAGEMENTS:-$(valeur_env ADMIN_EMAIL)}
-    if [ ! -f "$ENGAGEMENTS" ]; then
-        printf 'Classeur des engagements absent (%s) : import ignoré.\n' "$ENGAGEMENTS"
+    if [ -z "$ENGAGEMENTS" ] || [ ! -f "$ENGAGEMENTS" ]; then
+        printf 'Aucun classeur « SISEP - Engagements*.xlsx » dans %s : import ignoré.\n' "$CLASSEURS"
     elif [ -z "$AUTEUR_ENGAGEMENTS" ]; then
         printf 'SISEP_AUTEUR_ENGAGEMENTS et ADMIN_EMAIL vides : import des engagements ignoré.\n'
     else

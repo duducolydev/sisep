@@ -8,6 +8,7 @@ use App\Budget\ControleDateExercice;
 use App\Budget\EngagementValidationService;
 use App\Classeur\Normalisation;
 use App\Entity\Activite;
+use App\Entity\Depense;
 use App\Entity\Dotation;
 use App\Entity\Engagement;
 use App\Entity\Exercice;
@@ -15,6 +16,7 @@ use App\Entity\SousActivite;
 use App\Entity\Utilisateur;
 use App\Enum\NatureEngagement;
 use App\Enum\StatutEcriture;
+use App\Repository\DepenseRepository;
 use App\Repository\DotationRepository;
 use App\Repository\EngagementRepository;
 use App\Repository\ExerciceRepository;
@@ -59,8 +61,20 @@ use Symfony\Component\Security\Core\Exception\AccessDeniedException;
  * crée jamais d'engagement validé au-delà de sa dotation, et ne refuse pas
  * pour autant une écriture que la comptabilité a bel et bien passée.
  *
+ * Depuis le 30/12/2026, une ligne porte aussi **la dépense qui l'a soldée** :
+ * montant, date de paiement et référence. Une seule dépense par ligne, ce qui
+ * est la forme de l'extrait — un engagement payé en plusieurs fois revient sur
+ * plusieurs lignes, et le cumul est contrôlé. L'extrait porte aussi des
+ * décaissements sans engagement préalable (cotisations sociales : la colonne
+ * engagement est à 0) : SISEP ne sait pas porter une dépense sans engagement,
+ * un engagement de **régularisation** du montant exactement payé est donc créé,
+ * et il le dit (décision de l'UGP du 30/12/2026).
+ *
  * Un engagement déjà présent n'est pas modifié par un nouvel import — il se
- * corrige ou s'annule dans SISEP, où chaque changement est journalisé.
+ * corrige ou s'annule dans SISEP, où chaque changement est journalisé. En
+ * revanche, la **dépense d'une ligne déjà importée est rattachée** à
+ * l'engagement en place : c'est ce qui permet de recharger un extrait enrichi
+ * des paiements sans tout ressaisir.
  */
 final class ImportEngagements implements DefinitionImport, ModeleFideleAuSource
 {
@@ -77,6 +91,7 @@ final class ImportEngagements implements DefinitionImport, ModeleFideleAuSource
         private readonly ExerciceRepository $exercices,
         private readonly DotationRepository $dotations,
         private readonly EngagementRepository $engagements,
+        private readonly DepenseRepository $depenses,
         private readonly EngagementValidationService $validation,
         private readonly EntityManagerInterface $em,
         private readonly Security $security,
@@ -100,7 +115,7 @@ final class ImportEngagements implements DefinitionImport, ModeleFideleAuSource
 
     public function fichierSource(): string
     {
-        return 'SISEP - Engagements de jan. 2024 à oct. 2026.xlsx (extrait de la comptabilité de l\'ANSD)';
+        return 'SISEP - Engagements et dépenses de jan. 2024 à oct. 2026.xlsx (extrait de la comptabilité de l\'ANSD)';
     }
 
     public function colonnes(): array
@@ -127,6 +142,16 @@ final class ImportEngagements implements DefinitionImport, ModeleFideleAuSource
             new ColonneImport('nature', 'Nature', true, 'Nature de l\'engagement, telle que dans la liste.', 'Fournitures', ['Nature de la dépense', 'Type'], 'natures', largeur: 30),
             new ColonneImport('montant', 'Montant (FCFA)', true, 'Montant en FCFA, sans décimales. Un montant négatif efface la ligne positive de même code, même exercice et même montant : les deux sont alors écartées.', '12500000', ['Montant', 'Montant engagé'], largeur: 16),
             new ColonneImport('date', 'Date d\'engagement', true, 'JJ/MM/AAAA.', '15/03/2026', ['Date', 'Date engagement'], date: true, largeur: 14),
+            // La dépense qui solde l'engagement, sur la même ligne. Les
+            // trois colonnes vont ensemble : un montant sans date, ou une
+            // date sans montant, est une ligne à corriger, pas à deviner.
+            new ColonneImport('depenseMontant', 'Dépense : Montant (FCFA)', false, 'Montant payé sur cet engagement, en FCFA entiers. Laissez vide tant que rien n\'est décaissé. Si la colonne « Montant (FCFA) » est à 0, ce montant devient aussi celui de l\'engagement de régularisation.', '12500000', ['Montant de la dépense', 'Montant payé', 'Dépense'], largeur: 18),
+            new ColonneImport('depenseDate', 'Date de dépense', false, 'JJ/MM/AAAA. Requise dès qu\'un montant de dépense est saisi.', '20/03/2026', ['Date de paiement', 'Date du paiement'], date: true, largeur: 14),
+            new ColonneImport('depenseReference', 'Référence de paiement (optionnel)', false, 'N° de chèque, d\'ordre de virement ou de bordereau. Un même paiement peut solder plusieurs engagements : la référence n\'a pas à être unique.', 'CHQ N°0000427 / BQ10072', ['Référence paiement', 'Référence du paiement'], largeur: 30),
+            // Absente de l'extrait de la comptabilité, et placée en dernier
+            // pour cela : un extrait collé sous la ligne de titres reste
+            // aligné, et un fichier qui porte des références de marché
+            // continue de les importer.
             new ColonneImport('reference', 'Engagement : Référence marché (optionnel)', false, 'N° d\'engagement, de bon de commande ou de marché — unique dans l\'exercice, s\'il existe. Les dépenses s\'y rattachent par cette référence ; sans elle, elles se saisissent depuis l\'engagement.', 'BC-2026-014', ['Référence', 'Référence marché', 'N° engagement', 'Numéro', 'Référence engagement', 'N° marché'], largeur: 32),
         ];
     }
@@ -149,13 +174,16 @@ final class ImportEngagements implements DefinitionImport, ModeleFideleAuSource
         }
         $validationDirecte = $this->validation->valideDirectement($utilisateur);
 
-        [$existantsParReference, $existantsParEmpreinte] = $this->indexerExistants();
+        [$existantsParReference, $existantsParEmpreinte, $depensesExistantes] = $this->indexerExistants();
         $neutralisees = AnnulationsComptables::apparier($lignes);
 
         $vuesReference = [];
         $vuesEmpreinte = [];
+        $vuesDepense = [];
         /** @var array<string, int> $cumuls montant des lignes du fichier, par cible et exercice */
         $cumuls = [];
+        /** @var array<int, int> $cumulsDepenses montant payé du fichier, par engagement déjà en base */
+        $cumulsDepenses = [];
         $verdicts = [];
 
         foreach ($lignes as $numero => $v) {
@@ -184,7 +212,47 @@ final class ImportEngagements implements DefinitionImport, ModeleFideleAuSource
                 $montant = null;
                 $erreurs[] = 'Montant négatif sans ligne positive correspondante (même code, même exercice, même montant) : annulez l\'écriture concernée dans SISEP plutôt que d\'importer son contraire.';
             } else {
-                $montant = ReferentielsImport::montant($v['montant'] ?? null, 'Montant', $erreurs);
+                $montant = $this->montantOuZero($v['montant'] ?? null, 'Montant', $erreurs);
+            }
+
+            // La dépense qui solde la ligne, s'il y en a une.
+            $avertissementsDepense = [];
+            $depenseMontant = null;
+            $depenseDate = null;
+            $depenseReference = LecteurFichierImport::texte($v['depenseReference'] ?? null);
+            $montantDepenseBrut = LecteurFichierImport::texte($v['depenseMontant'] ?? null);
+            $dateDepenseBrute = LecteurFichierImport::texte($v['depenseDate'] ?? null);
+            if (null !== $montantDepenseBrut || null !== $dateDepenseBrute) {
+                $depenseMontant = ReferentielsImport::montant($v['depenseMontant'] ?? null, 'Montant de la dépense', $erreurs);
+                $depenseDate = ReferentielsImport::date($v['depenseDate'] ?? null, 'Date de dépense', $erreurs);
+                if (null === $montantDepenseBrut) {
+                    $erreurs[] = 'Date de dépense sans montant : complétez la colonne « Dépense : Montant (FCFA) », ou videz la date.';
+                } elseif (null === $dateDepenseBrute) {
+                    $erreurs[] = 'Montant de dépense sans date : complétez la colonne « Date de dépense ».';
+                }
+                if (null !== $depenseReference && mb_strlen($depenseReference) > 80) {
+                    $erreurs[] = 'La référence de paiement tient en 80 caractères au plus.';
+                }
+                if (null === $depenseMontant || null === $depenseDate) {
+                    $depenseMontant = null;
+                    $depenseDate = null;
+                }
+            }
+
+            // Décaissement sans engagement préalable : la comptabilité laisse
+            // la colonne à 0 (cotisations sociales, prestations familiales).
+            // SISEP ne sait pas porter une dépense sans engagement — on en
+            // crée un, du montant exactement payé, et la ligne le dit
+            // (décision de l'UGP du 30/12/2026).
+            $regularisation = false;
+            if (0 === $montant) {
+                if (null !== $depenseMontant) {
+                    $montant = $depenseMontant;
+                    $regularisation = true;
+                } else {
+                    $montant = null;
+                    $erreurs[] = 'Engagement à 0 FCFA sans dépense : il n\'y a rien à enregistrer sur cette ligne.';
+                }
             }
 
             $cible = $this->cible($code, $libelleLigne, $erreurs);
@@ -221,6 +289,8 @@ final class ImportEngagements implements DefinitionImport, ModeleFideleAuSource
 
             $observations = LecteurFichierImport::texte($v['observations'] ?? null);
 
+            /** @var Engagement|null $existant engagement déjà en base que cette ligne désigne */
+            $existant = null;
             if (null !== $reference) {
                 $cle = $this->cleReference($exercice, $reference);
                 if (isset($vuesReference[$cle])) {
@@ -229,9 +299,20 @@ final class ImportEngagements implements DefinitionImport, ModeleFideleAuSource
                     continue;
                 }
                 $vuesReference[$cle] = $numero;
-
                 $existant = $existantsParReference[$cle] ?? null;
-                if (null !== $existant) {
+            } else {
+                // Sans référence, l'identité est l'empreinte de la ligne, et
+                // son rang parmi les lignes identiques : un extrait porte de
+                // vrais doublons (trois droits de timbre de 200 FCFA le même
+                // jour), qui sont trois engagements et non un.
+                $cle = $this->cleEmpreinte($cible, $exercice, $date, $nature, $montant, $observations);
+                $rang = $vuesEmpreinte[$cle] = ($vuesEmpreinte[$cle] ?? 0) + 1;
+                $existant = $existantsParEmpreinte[$cle][$rang - 1] ?? null;
+            }
+
+            // --- L'engagement est-il déjà là ? ---------------------------
+            if (null !== $existant) {
+                if (null === $depenseMontant) {
                     $verdicts[] = new LigneImport($numero, $libelle, LigneImport::EXISTANTE, [\sprintf(
                         'Engagement déjà enregistré (%s, %s) : ligne ignorée. Il se corrige ou s\'annule dans SISEP.',
                         $existant->getStatut()->value,
@@ -240,25 +321,32 @@ final class ImportEngagements implements DefinitionImport, ModeleFideleAuSource
 
                     continue;
                 }
-            } else {
-                // Sans référence, l'identité est l'empreinte de la ligne, et
-                // son rang parmi les lignes identiques : un extrait porte de
-                // vrais doublons (trois droits de timbre de 200 FCFA le même
-                // jour), qui sont trois engagements et non un.
-                $cle = $this->cleEmpreinte($cible, $exercice, $date, $nature, $montant, $observations);
-                $rang = $vuesEmpreinte[$cle] = ($vuesEmpreinte[$cle] ?? 0) + 1;
-                $dejaEnBase = $existantsParEmpreinte[$cle] ?? 0;
-                if ($rang <= $dejaEnBase) {
-                    $verdicts[] = new LigneImport($numero, $libelle, LigneImport::EXISTANTE, [\sprintf(
-                        'Engagement déjà enregistré (même ligne, date, nature, montant et objet%s) : ligne ignorée.',
-                        $dejaEnBase > 1 ? \sprintf(', %d fois', $dejaEnBase) : '',
-                    )]);
+
+                $cleDepense = $this->cleDepense($existant, $depenseDate, $depenseMontant, $depenseReference);
+                if (isset($depensesExistantes[$cleDepense]) || isset($vuesDepense[$cleDepense])) {
+                    $verdicts[] = new LigneImport($numero, $libelle, LigneImport::EXISTANTE, [
+                        'Engagement et dépense déjà enregistrés : ligne ignorée.',
+                    ]);
 
                     continue;
                 }
+                $vuesDepense[$cleDepense] = true;
+
+                $messages = ['Engagement déjà enregistré : seule la dépense est ajoutée.'];
+                $this->annoncerDepense($existant, $depenseMontant, $depenseDate, $cumulsDepenses, $messages);
+                $application = function () use ($existant, $depenseMontant, $depenseDate, $depenseReference, $utilisateur, $validationDirecte): void {
+                    $this->creerDepense($existant, $depenseMontant, $depenseDate, $depenseReference, $utilisateur, false, $validationDirecte);
+                };
+                $verdicts[] = new LigneImport($numero, $libelle, LigneImport::MISE_A_JOUR, $messages, $application);
+
+                continue;
             }
 
+            // --- Création de l'engagement, et de sa dépense s'il y en a ----
             $messages = [];
+            if ($regularisation) {
+                $messages[] = 'Engagement de régularisation : la colonne « Montant (FCFA) » était à 0, le montant payé en tient lieu.';
+            }
             $validable = $this->annoncerPlafond($cible, $exercice, $montant, $cumuls, $messages);
             $valider = $validationDirecte && $validable;
             $messages = [
@@ -267,8 +355,20 @@ final class ImportEngagements implements DefinitionImport, ModeleFideleAuSource
                     : 'Créé en brouillon : à valider dans « Écritures à valider » (page Budget).',
                 ...$messages,
             ];
+            if (null !== $depenseMontant) {
+                $messages[] = \sprintf(
+                    'Dépense de %s au %s rattachée%s.',
+                    Montant::fromFcfa($depenseMontant)->formater(),
+                    $depenseDate->format('d/m/Y'),
+                    $valider ? ' et validée' : ' (brouillon, comme son engagement)',
+                );
+                $messages = [...$messages, ...$avertissementsDepense];
+            }
 
-            $application = function () use ($cible, $exercice, $nature, $montant, $date, $reference, $observations, $utilisateur, $validationDirecte): void {
+            $application = function () use (
+                $cible, $exercice, $nature, $montant, $date, $reference, $observations, $utilisateur,
+                $validationDirecte, $depenseMontant, $depenseDate, $depenseReference
+            ): void {
                 $engagement = new Engagement($cible, $exercice, $nature, Montant::fromFcfa($montant), $date, $utilisateur);
                 $engagement->setReferenceMarche($reference);
                 $engagement->setObservations($observations);
@@ -276,6 +376,9 @@ final class ImportEngagements implements DefinitionImport, ModeleFideleAuSource
 
                 if ($validationDirecte) {
                     $this->validerSousVerrou($engagement, $utilisateur);
+                }
+                if (null !== $depenseMontant) {
+                    $this->creerDepense($engagement, $depenseMontant, $depenseDate, $depenseReference, $utilisateur, true, $validationDirecte);
                 }
             };
             $verdicts[] = new LigneImport($numero, $libelle, LigneImport::CREATION, $messages, $application);
@@ -285,11 +388,80 @@ final class ImportEngagements implements DefinitionImport, ModeleFideleAuSource
     }
 
     /**
+     * Crée la dépense d'un engagement, et la valide si son engagement l'est.
+     *
+     * Une dépense ne se valide que sur un engagement validé et sous son
+     * plafond (§ 5.1). Sur un engagement tout juste créé dans cette même
+     * transaction, il n'y a personne d'autre pour le modifier : le verrou
+     * n'aurait rien à protéger, et il porterait sur une ligne qui n'existe
+     * pas encore en base.
+     */
+    private function creerDepense(
+        Engagement $engagement,
+        int $montant,
+        \DateTimeImmutable $date,
+        ?string $reference,
+        Utilisateur $auteur,
+        bool $engagementNeuf,
+        bool $validationDirecte,
+    ): void {
+        $depense = new Depense($engagement, Montant::fromFcfa($montant), $date, $auteur);
+        $depense->setReferencePaiement($reference);
+        $this->em->persist($depense);
+
+        if (!$validationDirecte || StatutEcriture::VALIDE !== $engagement->getStatut()) {
+            return;
+        }
+
+        if ($engagementNeuf) {
+            if (!$depense->getMontant()->estSuperieurA($engagement->getMontant())) {
+                $depense->valider($auteur);
+            }
+
+            return;
+        }
+
+        $this->em->lock($engagement, LockMode::PESSIMISTIC_WRITE);
+        $total = $this->depenses->sommeValidee($engagement)->ajouter($depense->getMontant());
+        if (!$total->estSuperieurA($engagement->getMontant())) {
+            $depense->valider($auteur);
+        }
+    }
+
+    /**
+     * Ce que la validation dira de la dépense, annoncé à l'aperçu. Le cumul
+     * du fichier compte : deux paiements partiels sur le même engagement
+     * tiennent chacun sous son montant, mais pas forcément ensemble.
+     *
+     * @param array<int, int> $cumuls
+     * @param list<string>    $messages
+     */
+    private function annoncerDepense(Engagement $engagement, int $montant, \DateTimeImmutable $date, array &$cumuls, array &$messages): void
+    {
+        $motifDate = ControleDateExercice::motif($engagement->getExercice(), $date, 'La date de dépense');
+        if (null !== $motifDate) {
+            $messages[] = 'Attention : '.lcfirst($motifDate)
+                .' Le paiement est rattaché quand même (décision du 30/12/2026), mais il ne figurera pas dans le décaissement mois par mois de cet exercice.';
+        }
+
+        $cle = (int) $engagement->getId();
+        $cumuls[$cle] = ($cumuls[$cle] ?? 0) + $montant;
+        $total = $this->depenses->sommeValidee($engagement)->ajouter(Montant::fromFcfa($cumuls[$cle]));
+        if ($total->estSuperieurA($engagement->getMontant())) {
+            $messages[] = \sprintf(
+                'Attention : le décaissement atteindrait %s pour un engagement de %s — au-delà, la dépense reste en brouillon.',
+                $total->formater(),
+                $engagement->getMontant()->formater(),
+            );
+        }
+    }
+
+    /**
      * Engagements déjà en base, indexés par référence et par empreinte. Un
      * engagement annulé libère sa place : corriger une écriture, c'est
      * l'annuler puis la saisir ou l'importer de nouveau.
      *
-     * @return array{0: array<string, Engagement>, 1: array<string, int>}
+     * @return array{0: array<string, Engagement>, 1: array<string, list<Engagement>>, 2: array<string, true>}
      */
     private function indexerExistants(): array
     {
@@ -312,10 +484,25 @@ final class ImportEngagements implements DefinitionImport, ModeleFideleAuSource
                 $engagement->getMontant()->versFcfa(),
                 $engagement->getObservations(),
             );
-            $parEmpreinte[$cle] = ($parEmpreinte[$cle] ?? 0) + 1;
+            $parEmpreinte[$cle][] = $engagement;
         }
 
-        return [$parReference, $parEmpreinte];
+        // Les dépenses déjà rattachées : recharger un extrait enrichi des
+        // paiements ne doit pas en créer un double.
+        $depenses = [];
+        foreach ($this->depenses->findBy(['supprimeLe' => null]) as $depense) {
+            if (StatutEcriture::ANNULE === $depense->getStatut()) {
+                continue;
+            }
+            $depenses[$this->cleDepense(
+                $depense->getEngagement(),
+                $depense->getDateDepense(),
+                $depense->getMontant()->versFcfa(),
+                $depense->getReferencePaiement(),
+            )] = true;
+        }
+
+        return [$parReference, $parEmpreinte, $depenses];
     }
 
     /**
@@ -446,6 +633,38 @@ final class ImportEngagements implements DefinitionImport, ModeleFideleAuSource
     private function cleReference(Exercice $exercice, string $reference): string
     {
         return $exercice->getId().'|'.Normalisation::cle($reference);
+    }
+
+    /**
+     * Montant en FCFA entiers, le zéro admis : la colonne « Montant » de
+     * l'extrait vaut 0 sur un décaissement sans engagement préalable, et
+     * ReferentielsImport::montant() refuse le zéro à juste titre partout
+     * ailleurs.
+     *
+     * @param list<string> $erreurs
+     */
+    private function montantOuZero(string|float|int|null $valeur, string $champ, array &$erreurs): ?int
+    {
+        $texte = LecteurFichierImport::texte($valeur);
+        if (null !== $texte) {
+            $nettoye = (string) preg_replace('/[\s\x{00A0}\x{202F}.]|FCFA|F CFA/iu', '', $texte);
+            $nettoye = (string) preg_replace('/,0+$/', '', $nettoye);
+            if (1 === preg_match('/^0+$/', $nettoye)) {
+                return 0;
+            }
+        }
+
+        return ReferentielsImport::montant($valeur, $champ, $erreurs);
+    }
+
+    private function cleDepense(Engagement $engagement, \DateTimeImmutable $date, int $montant, ?string $reference): string
+    {
+        return implode('|', [
+            $engagement->getId(),
+            $date->format('Y-m-d'),
+            $montant,
+            Normalisation::cle($reference ?? ''),
+        ]);
     }
 
     private function cleEmpreinte(Activite|SousActivite $cible, Exercice $exercice, \DateTimeImmutable $date, NatureEngagement $nature, int $montant, ?string $observations): string
