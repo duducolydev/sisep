@@ -5,10 +5,13 @@ declare(strict_types=1);
 namespace App\Controller;
 
 use App\Entity\Utilisateur;
+use App\Export\TableurExport;
 use App\Http\ProblemResponseFactory;
+use App\Import\ColonneImport;
 use App\Import\DefinitionImport;
 use App\Import\ImportInvalideException;
 use App\Import\ImportPointsFocaux;
+use App\Import\LecteurFichierImport;
 use App\Import\ModeleImportXlsx;
 use App\Import\ServiceImport;
 use App\Security\PermissionsResolver;
@@ -58,6 +61,54 @@ final class ImportController
         $reponse->headers->set('Content-Disposition', \sprintf('attachment; filename="modele-import-%s.xlsx"', $definition->type()));
 
         return $reponse;
+    }
+
+    /**
+     * Les lignes refusées du fichier, en Excel, avec leur motif. Le fichier
+     * est renvoyé et réanalysé : rien n'en est gardé entre deux appels.
+     */
+    #[Route('/{type}/erreurs.xlsx', name: 'app_import_erreurs', methods: ['POST'], requirements: ['type' => '[a-z-]+'])]
+    public function erreurs(string $type, Request $request): Response
+    {
+        $definition = $this->definitionAutorisee($type);
+
+        $fichier = $request->files->get('fichier');
+        if (!$fichier instanceof UploadedFile) {
+            return ProblemResponseFactory::creer(422, 'Fichier manquant', 'Joignez le classeur à analyser.');
+        }
+
+        try {
+            $erreurs = $this->service->lignesEnErreur($definition, $fichier, '1' === (string) $request->request->get('miseAJour', '0'));
+        } catch (ImportInvalideException $e) {
+            return ProblemResponseFactory::creer(422, 'Fichier refusé', $e->getMessage());
+        }
+
+        // Tout en texte : la valeur est rendue telle qu'elle a été lue, y
+        // compris quand c'est elle qui est fautive (date ou montant illisible).
+        return (new TableurExport($fichier->getClientOriginalName()))
+            ->feuille('Lignes en erreur', $definition->titre().' : lignes non importées', [
+                ['Ligne du fichier', TableurExport::ENTIER, 10],
+                ['Motif', TableurExport::TEXTE, 70],
+                ...array_map(static fn (ColonneImport $c): array => [$c->entete, TableurExport::TEXTE, (float) $c->largeur], $erreurs['colonnes']),
+            ], array_map(static fn (array $l): array => [
+                $l['verdict']->ligne,
+                implode(' ', $l['verdict']->messages),
+                ...array_map(static fn (ColonneImport $c): ?string => self::valeurLisible($c, $l['valeurs'][$c->cle] ?? null), $erreurs['colonnes']),
+            ], $erreurs['lignes']))
+            ->reponse(\sprintf('import-%s-lignes-en-erreur.xlsx', $definition->type()));
+    }
+
+    /** Une date lue comme numéro de série Excel redevient JJ/MM/AAAA ; le reste est rendu tel quel. */
+    private static function valeurLisible(ColonneImport $colonne, string|float|int|null $valeur): ?string
+    {
+        if ($colonne->date) {
+            try {
+                return LecteurFichierImport::date($valeur)?->format('d/m/Y');
+            } catch (\InvalidArgumentException) {
+            }
+        }
+
+        return LecteurFichierImport::texte($valeur);
     }
 
     #[Route('/{type}', name: 'app_import_executer', methods: ['POST'], requirements: ['type' => '[a-z-]+'])]

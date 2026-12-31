@@ -7,6 +7,7 @@ namespace App\Tests\Functional;
 use App\Amorcage\ReferentielApplicatif;
 use App\Entity\Activite;
 use App\Entity\Composante;
+use App\Entity\CorrespondanceComptable;
 use App\Entity\Depense;
 use App\Entity\Dotation;
 use App\Entity\Engagement;
@@ -86,7 +87,7 @@ final class ImportBudgetHttpTest extends WebTestCase
             $client->request('POST', '/api/v1/imports/engagements', files: ['fichier' => $this->copie($fichier)]);
             self::assertResponseIsSuccessful();
             $apercu = $this->corps($client);
-            self::assertSame(['lignes' => 7, 'creations' => 4, 'misesAJour' => 0, 'existantes' => 0, 'doublons' => 1, 'neutralisees' => 0, 'erreurs' => 2], $apercu['resume']);
+            self::assertSame(['lignes' => 7, 'creations' => 4, 'misesAJour' => 0, 'existantes' => 0, 'doublons' => 1, 'neutralisees' => 0, 'ecartees' => 0, 'erreurs' => 2], $apercu['resume']);
             $statuts = array_column($apercu['lignes'], 'statut', 'ligne');
             self::assertSame(['creation', 'creation', 'creation', 'erreur', 'doublon', 'creation', 'erreur'], array_values($statuts));
             // Montant::formater() sépare les milliers par une espace insécable.
@@ -247,7 +248,7 @@ final class ImportBudgetHttpTest extends WebTestCase
             $client->request('POST', '/api/v1/imports/depenses', files: ['fichier' => $fichier]);
             self::assertResponseIsSuccessful();
             $apercu = $this->corps($client);
-            self::assertSame(['lignes' => 5, 'creations' => 3, 'misesAJour' => 0, 'existantes' => 0, 'doublons' => 1, 'neutralisees' => 0, 'erreurs' => 1], $apercu['resume']);
+            self::assertSame(['lignes' => 5, 'creations' => 3, 'misesAJour' => 0, 'existantes' => 0, 'doublons' => 1, 'neutralisees' => 0, 'ecartees' => 0, 'erreurs' => 1], $apercu['resume']);
             self::assertStringContainsString('atteindrait', implode(' ', $apercu['lignes'][1]['messages']), 'Le décaissé au-delà de l\'engagé est annoncé.');
             self::assertStringContainsString('Aucun engagement', $apercu['lignes'][2]['messages'][0]);
             self::assertStringContainsString('pas encore validé', implode(' ', $apercu['lignes'][4]['messages']));
@@ -394,7 +395,7 @@ final class ImportBudgetHttpTest extends WebTestCase
             self::assertResponseIsSuccessful();
             $apercu = $this->corps($client);
             self::assertSame(
-                ['lignes' => 6, 'creations' => 3, 'misesAJour' => 0, 'existantes' => 0, 'doublons' => 0, 'neutralisees' => 2, 'erreurs' => 1],
+                ['lignes' => 6, 'creations' => 3, 'misesAJour' => 0, 'existantes' => 0, 'doublons' => 0, 'neutralisees' => 2, 'ecartees' => 0, 'erreurs' => 1],
                 $apercu['resume'],
             );
             self::assertSame(['creation', 'creation', 'creation', 'neutralisee', 'neutralisee', 'erreur'], array_column($apercu['lignes'], 'statut'));
@@ -412,7 +413,7 @@ final class ImportBudgetHttpTest extends WebTestCase
             $client->request('POST', '/api/v1/imports/engagements', parameters: ['confirmer' => '1'], files: ['fichier' => $fichier()]);
             self::assertResponseStatusCodeSame(201);
             self::assertSame(
-                ['lignes' => 6, 'creations' => 0, 'misesAJour' => 0, 'existantes' => 3, 'doublons' => 0, 'neutralisees' => 2, 'erreurs' => 1],
+                ['lignes' => 6, 'creations' => 0, 'misesAJour' => 0, 'existantes' => 3, 'doublons' => 0, 'neutralisees' => 2, 'ecartees' => 0, 'erreurs' => 1],
                 $this->corps($client)['resume'],
             );
         } finally {
@@ -530,6 +531,433 @@ final class ImportBudgetHttpTest extends WebTestCase
         } finally {
             $this->rollback();
         }
+    }
+
+    /**
+     * Décision du 31/12/2026 : un code comptable hors table s'associe à une
+     * ligne du PTBA depuis la fenêtre d'import, une fois par code. Le RSE
+     * seul en décide, et le choix est journalisé.
+     */
+    public function testUnCodeInconnuSAssocieUneFoisPourToutes(): void
+    {
+        [$client, $f] = $this->demarrer();
+
+        try {
+            $annee = $f['annee'];
+            $json = ['CONTENT_TYPE' => 'application/json'];
+            $fichier = fn (): UploadedFile => $this->classeur([
+                ['Code', 'Ligne', 'Nature', 'Montant (FCFA)', 'Date d\'engagement', 'Oppération'],
+                ['12211', 'Enquête de Suivi (ESA)', 'Fournitures', '100000', "15/03/{$annee}", 'CARBURANT'],
+                ['12211', 'Enquête de Suivi (ESA)', 'Fournitures', '200000', "16/03/{$annee}", 'PAPIER'],
+                ['12211', 'Enquête de Suivi (ESA)', 'Fournitures', '-7000', "16/03/{$annee}", 'REGUL'],
+                ['99', 'Code tronqué', 'Fournitures', '5000', "16/03/{$annee}", 'DIVERS'],
+            ]);
+
+            $this->connecter($client, 'gestion@example.test');
+            $client->request('POST', '/api/v1/imports/engagements', files: ['fichier' => $fichier()]);
+            self::assertResponseIsSuccessful();
+            $apercu = $this->corps($client);
+            self::assertSame(4, $apercu['resume']['erreurs']);
+            self::assertSame('code_inconnu', $apercu['lignes'][0]['cause']);
+            self::assertSame('12211', $apercu['lignes'][0]['code']);
+            self::assertSame('Enquête de Suivi (ESA)', $apercu['lignes'][0]['libelleComptable']);
+            self::assertSame(100_000, $apercu['lignes'][0]['montant']);
+            self::assertSame($annee, $apercu['lignes'][0]['exercice']);
+            self::assertNull($apercu['lignes'][3]['code'], 'Un code qui n\'a pas cinq chiffres ne s\'associe pas.');
+
+            $client->request('GET', '/api/v1/codes-comptables');
+            self::assertResponseIsSuccessful();
+            $liste = $this->corps($client);
+            self::assertSame([], $liste['donnees']);
+            $parLibelle = array_column($liste['lignes'], null, 'libelle');
+            self::assertArrayHasKey('9.1.1 — Activité sans ligne', $parLibelle);
+            self::assertArrayNotHasKey('9.1.2 — Activité à lignes', $parLibelle, 'Une activité à lignes ne porte pas d\'engagement.');
+            $dotee = json_encode(['sousActivite' => $parLibelle['9.1.2 — Ligne dotée']['uuid'], 'libelleComptable' => 'Enquête de Suivi (ESA)'], \JSON_THROW_ON_ERROR);
+
+            // Ni le gestionnaire, ni le coordonnateur, ni l'administrateur.
+            foreach (['gestion', 'coord', 'admin', 'focal'] as $compte) {
+                $this->connecter($client, $compte.'@example.test');
+                $client->request('PUT', '/api/v1/codes-comptables/12211', server: $json, content: $dotee);
+                self::assertResponseStatusCodeSame(403, $compte);
+            }
+
+            $this->connecter($client, 'rse@example.test');
+            $client->request('PUT', '/api/v1/codes-comptables/12211', server: $json, content: $dotee);
+            self::assertResponseIsSuccessful();
+            self::assertSame('9.1.2 — Ligne dotée', $this->corps($client)['ligne']['libelle']);
+
+            // Un code tenu par la table livrée, et une activité qui a des lignes : refusés.
+            $client->request('PUT', '/api/v1/codes-comptables/41111', server: $json, content: $dotee);
+            self::assertResponseStatusCodeSame(422);
+            $aLignes = $this->em->getRepository(Activite::class)->findOneBy(['code' => '9.1.2']);
+            self::assertNotNull($aLignes);
+            $client->request('PUT', '/api/v1/codes-comptables/12221', server: $json, content: json_encode(['activite' => $aLignes->getUuid()->toRfc4122()], \JSON_THROW_ON_ERROR));
+            self::assertResponseStatusCodeSame(422);
+
+            // Le même fichier : les lignes du code passent toutes, sans rien
+            // d'autre à faire. Le négatif isolé reste une erreur, d'une autre cause.
+            $client->request('POST', '/api/v1/imports/engagements', files: ['fichier' => $fichier()]);
+            $apercu = $this->corps($client);
+            self::assertSame(['creation', 'creation', 'erreur', 'erreur'], array_column($apercu['lignes'], 'statut'));
+            self::assertSame('negatif_isole', $apercu['lignes'][2]['cause']);
+            $client->request('POST', '/api/v1/imports/engagements', parameters: ['confirmer' => '1'], files: ['fichier' => $fichier()]);
+            self::assertResponseStatusCodeSame(201);
+            $engagement = $this->em->getRepository(Engagement::class)->findOneBy(['observations' => 'CARBURANT']);
+            self::assertNotNull($engagement);
+            self::assertSame('Ligne dotée', $engagement->getCible()->getLibelle());
+
+            // Changer d'avis remplace l'association, et le journal du budget garde les deux états.
+            $client->request('PUT', '/api/v1/codes-comptables/12211', server: $json, content: json_encode(['activite' => $f['activite']->getUuid()->toRfc4122()], \JSON_THROW_ON_ERROR));
+            self::assertResponseIsSuccessful();
+            self::assertSame('Enquête de Suivi (ESA)', $this->corps($client)['libelleComptable'], 'Le libellé connu est conservé.');
+            $client->request('GET', '/api/v1/codes-comptables');
+            self::assertCount(1, $this->corps($client)['donnees']);
+
+            $client->request('GET', '/api/v1/journal/budget?type=correspondance_comptable');
+            self::assertResponseIsSuccessful();
+            $journal = $this->corps($client)['donnees'];
+            self::assertEqualsCanonicalizing(['creation', 'modification'], array_column($journal, 'action'));
+            self::assertSame('12211 → Activité sans ligne', $journal[0]['reference']['libelle']);
+            self::assertNull($journal[0]['reference']['montant']);
+            $changement = array_column($journal, null, 'action')['modification'];
+            self::assertSame('9.1.2 — Ligne dotée', $changement['avant']['lignePtba']);
+            self::assertSame('9.1.1 — Activité sans ligne', $changement['apres']['lignePtba']);
+        } finally {
+            $this->rollback();
+        }
+    }
+
+    /** La ligne associée a quitté le PTBA depuis : refus explicite, pas d'écriture sur une ligne retirée. */
+    public function testUnCodeAssocieAUneLigneRetireeEstRefuse(): void
+    {
+        [$client, $f] = $this->demarrer();
+
+        try {
+            $rse = $this->em->getRepository(Utilisateur::class)->findOneBy(['email' => 'rse@example.test']);
+            $ligne = $this->em->getRepository(SousActivite::class)->findOneBy(['libelle' => 'Ligne sans dotation']);
+            self::assertNotNull($rse);
+            self::assertNotNull($ligne);
+            $this->em->persist(new CorrespondanceComptable('12211', $ligne, 'ESA', $rse));
+            $ligne->supprimer();
+            $this->em->flush();
+
+            $this->connecter($client, 'rse@example.test');
+            $client->request('POST', '/api/v1/imports/engagements', files: ['fichier' => $this->classeur([
+                ['Code', 'Ligne', 'Nature', 'Montant (FCFA)', 'Date d\'engagement'],
+                ['12211', 'ESA', 'Fournitures', '100000', "15/03/{$f['annee']}"],
+            ])]);
+            self::assertResponseIsSuccessful();
+            $refusee = $this->corps($client)['lignes'][0];
+            self::assertSame('code_inconnu', $refusee['cause']);
+            self::assertStringContainsString('associez-le de nouveau', $refusee['messages'][0]);
+        } finally {
+            $this->rollback();
+        }
+    }
+
+    /** Les lignes refusées, et elles seules, repartent vers la comptabilité avec leur motif. */
+    public function testLesLignesEnErreurSExportent(): void
+    {
+        [$client, $f] = $this->demarrer();
+
+        try {
+            $annee = $f['annee'];
+            $serie = (string) \PhpOffice\PhpSpreadsheet\Shared\Date::PHPToExcel(new \DateTimeImmutable("{$annee}-03-15"));
+            $fichier = fn (): UploadedFile => $this->classeur([
+                self::ENTETES_ENGAGEMENTS,
+                ['9.1.1', 'OK-1', 'Fournitures', '1000', "15/03/{$annee}", '', ''],
+                ['9.1.1', '', 'Fournitures', '-7000', $serie, '', '=REGUL'],
+                ['9.1.1', '', 'Fournitures', '0', "15/03/{$annee}", '', 'IPRES'],
+            ]);
+
+            $this->connecter($client, 'focal@example.test');
+            $client->request('POST', '/api/v1/imports/engagements/erreurs.xlsx', files: ['fichier' => $fichier()]);
+            self::assertResponseStatusCodeSame(403);
+
+            $this->connecter($client, 'gestion@example.test');
+            $client->request('POST', '/api/v1/imports/engagements', files: ['fichier' => $fichier()]);
+            self::assertSame([null, 'negatif_isole', 'montant_nul'], array_column($this->corps($client)['lignes'], 'cause'));
+
+            $client->request('POST', '/api/v1/imports/engagements/erreurs.xlsx', files: ['fichier' => $fichier()]);
+            self::assertResponseIsSuccessful();
+            $feuille = IOFactory::load($this->temporaire((string) $client->getInternalResponse()->getContent()))->getActiveSheet();
+            $lignes = \array_slice($feuille->toArray(null, false, false), 3);
+            self::assertCount(3, $lignes, 'L\'en-tête et les deux lignes refusées.');
+            self::assertSame(['Ligne du fichier', 'Motif'], \array_slice($lignes[0], 0, 2));
+            $parColonne = array_combine($lignes[0], $lignes[1]);
+            self::assertSame(3, $parColonne['Ligne du fichier']);
+            self::assertStringContainsString('sans ligne positive correspondante', $parColonne['Motif']);
+            self::assertSame('-7000', $parColonne['Montant (FCFA)']);
+            self::assertSame("15/03/{$annee}", $parColonne['Date d\'engagement'], 'Une date Excel redevient lisible.');
+            self::assertSame('=REGUL', $parColonne['Oppération'], 'Du texte, jamais une formule.');
+        } finally {
+            $this->rollback();
+        }
+    }
+
+    /**
+     * Décision du 31/12/2026 : les lignes s'ajustent une à une, et l'ajustement
+     * se retient sur la ligne d'origine — le même fichier, renvoyé tel quel par
+     * la comptabilité, le retrouve.
+     */
+    public function testLesLignesSAjustentUneAUne(): void
+    {
+        [$client, $f] = $this->demarrer();
+
+        try {
+            $annee = $f['annee'];
+            $date = "15/03/{$annee}";
+            $fichier = fn (string ...$enTete): UploadedFile => $this->classeur([
+                self::ENTETES_ENGAGEMENTS,
+                ...array_map(static fn (string $objet): array => ['9.1.1', '', 'Fournitures', '1000', $date, '', $objet], $enTete),
+                ['9.1.1', '', 'Fournitures', '300000', $date, '', 'LOYER JANVIER'],
+                ['9.1.1', '', 'Fournitures', '300000', $date, '', 'GARDIENNAGE'],
+                ['9.1.1', '', 'Fournitures', '-300000', $date, '', 'ANNULATION CHARGE LOYER JANVIER'],
+                ['9.1.1', '', 'Fournitures', '0', $date, '', 'REGUL IPRES'],
+                ['9.1.1', '', 'Cadeaux', '5000', $date, '', 'DIVERS'],
+            ]);
+            $statuts = static fn (array $rapport): array => array_column($rapport['lignes'], 'statut');
+
+            $this->connecter($client, 'gestion@example.test');
+            $apercu = $this->apercu($client, $fichier());
+            self::assertSame(['neutralisee', 'creation', 'neutralisee', 'erreur', 'erreur'], $statuts($apercu));
+            [$loyer, $gardiennage, $annulation, $vide, $divers] = array_column($apercu['lignes'], 'ajustement');
+            self::assertNull($gardiennage, 'Une ligne à créer ne s\'ajuste pas.');
+            self::assertSame(['separer', 'apparier'], $annulation['actions']);
+            self::assertSame($annulation, $loyer, 'La paire se règle depuis ses deux lignes, sur la négative.');
+            self::assertSame([3], array_column($annulation['candidates'], 'ligne'));
+            self::assertSame(['ecarter'], $vide['actions']);
+            self::assertSame(['modifier'], $divers['actions']);
+
+            // Ni le gestionnaire, ni le coordonnateur, ni l'administrateur.
+            foreach (['gestion', 'coord', 'admin', 'focal'] as $compte) {
+                $this->connecter($client, $compte.'@example.test');
+                $this->ajuster($client, $vide, ['action' => 'ecarter']);
+                self::assertResponseStatusCodeSame(403, $compte);
+            }
+
+            $this->connecter($client, 'rse@example.test');
+            // Une ligne qui porte un montant ne s'écarte pas, une ligne vide ne se sépare pas.
+            $this->ajuster($client, $annulation, ['action' => 'ecarter']);
+            self::assertResponseStatusCodeSame(422);
+            $this->ajuster($client, $vide, ['action' => 'separer']);
+            self::assertResponseStatusCodeSame(422);
+            $this->ajuster($client, $annulation, ['action' => 'apparier', 'identiteCible' => $divers['identite'], 'rangCible' => 1]);
+            self::assertResponseStatusCodeSame(422, 'Un autre montant : rien à effacer.');
+            $this->ajuster($client, $divers, ['action' => 'modifier']);
+            self::assertResponseStatusCodeSame(422, 'Une correction vide n\'en est pas une.');
+
+            $this->ajuster($client, $vide, ['action' => 'ecarter']);
+            self::assertResponseIsSuccessful();
+            $this->ajuster($client, $annulation, ['action' => 'apparier', 'identiteCible' => $annulation['candidates'][0]['identite'], 'rangCible' => $annulation['candidates'][0]['rang']]);
+            self::assertResponseIsSuccessful();
+            $this->ajuster($client, $divers, ['action' => 'modifier', 'nature' => 'atelier', 'date' => "{$annee}-04-02", 'observations' => 'ATELIER DE LANCEMENT']);
+            self::assertResponseIsSuccessful();
+
+            // Une ligne insérée en tête : les ajustements suivent leur ligne, pas son numéro.
+            $apercu = $this->apercu($client, $fichier('PAPIER'));
+            self::assertSame(['creation', 'creation', 'neutralisee', 'neutralisee', 'ecartee', 'creation'], $statuts($apercu));
+            self::assertSame(1, $apercu['resume']['ecartees']);
+            self::assertStringContainsString('choisi à l\'import', implode(' ', $apercu['lignes'][2]['messages']));
+            self::assertStringContainsString('nature « Atelier', implode(' ', $apercu['lignes'][5]['messages']));
+            self::assertSame(['modifier', 'retire'], $apercu['lignes'][5]['ajustement']['actions']);
+            self::assertSame('atelier', $apercu['lignes'][5]['ajustement']['corrections']['nature']);
+
+            // La paire séparée rend sa ligne positive, et le négatif redevient à traiter.
+            $this->ajuster($client, $annulation, ['action' => 'separer']);
+            self::assertResponseIsSuccessful();
+            $apercu = $this->apercu($client, $fichier());
+            self::assertSame(['creation', 'creation', 'erreur', 'ecartee', 'creation'], $statuts($apercu));
+            self::assertSame('negatif_isole', $apercu['lignes'][2]['cause']);
+            self::assertSame(['deduire', 'apparier', 'retire'], $apercu['lignes'][2]['ajustement']['actions']);
+
+            // Importée avec ses corrections, la ligne est reconnue ensuite.
+            $client->request('POST', '/api/v1/imports/engagements', parameters: ['confirmer' => '1'], files: ['fichier' => $fichier()]);
+            self::assertResponseStatusCodeSame(201);
+            $atelier = $this->em->getRepository(Engagement::class)->findOneBy(['observations' => 'ATELIER DE LANCEMENT']);
+            self::assertNotNull($atelier);
+            self::assertSame('atelier', $atelier->getNature()->value);
+            self::assertSame("{$annee}-04-02", $atelier->getDateEngagement()->format('Y-m-d'));
+            $apercu = $this->apercu($client, $fichier());
+            self::assertSame(['existante', 'existante', 'erreur', 'ecartee', 'existante'], $statuts($apercu));
+            self::assertNull($apercu['lignes'][4]['ajustement'], 'Enregistrée, elle se corrige dans SISEP.');
+
+            // Retour au fichier : la paire se reforme, mais le loyer est déjà
+            // enregistré. SISEP ne l'annule pas de lui-même, il le signale.
+            $this->ajuster($client, $annulation, ['action' => 'retire']);
+            self::assertResponseIsSuccessful();
+            $apercu = $this->apercu($client, $fichier());
+            self::assertSame(['neutralisee', 'existante', 'neutralisee', 'ecartee', 'existante'], $statuts($apercu));
+            self::assertSame([true, false, false, false, false], array_column($apercu['lignes'], 'attention'));
+            self::assertStringContainsString('déjà enregistré dans SISEP', implode(' ', $apercu['lignes'][0]['messages']));
+
+            $client->request('GET', '/api/v1/journal/budget?type=ajustement_import');
+            self::assertResponseIsSuccessful();
+            $journal = $this->corps($client)['donnees'];
+            self::assertCount(5, $journal, 'Trois décisions, puis deux changements sur la même ligne.');
+            self::assertSame('ANNULATION CHARGE LOYER JANVIER', $journal[0]['reference']['libelle']);
+        } finally {
+            $this->rollback();
+        }
+    }
+
+    /**
+     * Un montant négatif partiel se déduit de l'engagement qu'il réduit. Une
+     * écriture validée ne se réécrit pas : elle est annulée avec le motif, puis
+     * ressaisie, paiement compris — et le fichier, qui porte toujours l'ancien
+     * montant, ne recrée rien.
+     */
+    public function testUnMontantNegatifSeDeduitDUnEngagement(): void
+    {
+        [$client, $f] = $this->demarrer();
+
+        try {
+            $annee = $f['annee'];
+            $date = "15/03/{$annee}";
+            $fichier = fn (): UploadedFile => $this->classeur([
+                self::ENTETES_EXTRAIT,
+                ['9.1.1', 'Travaux (construction, réaménagement…)', '3162400', $date, 'TRAVAUX CLOISONNEMENT', '3162400', "20/03/{$annee}", 'CHQ-438'],
+                ['9.1.1', 'Fournitures', '900000', $date, 'LICENCES', '100000', "21/03/{$annee}", 'CHQ-427'],
+                ['9.1.1', 'Travaux (construction, réaménagement…)', '-300428', $date, 'PENALITES TRAVAUX CLOISONNEMENT', '', '', ''],
+                ['9.1.1', 'Fournitures', '-50000', $date, 'AVOIR LICENCES', '', '', ''],
+                ['9.1.1', 'Fournitures', '-850000', $date, 'RESILIATION LICENCES', '', '', ''],
+            ]);
+            $importer = function () use ($client, $fichier): array {
+                $client->request('POST', '/api/v1/imports/engagements', parameters: ['confirmer' => '1'], files: ['fichier' => $fichier()]);
+                self::assertResponseStatusCodeSame(201);
+
+                return $this->corps($client);
+            };
+            $vigueur = function (): array {
+                $this->em->clear();
+                $montants = [];
+                foreach ($this->em->getRepository(Engagement::class)->findBy(['statut' => StatutEcriture::VALIDE], ['id' => 'ASC']) as $e) {
+                    $paye = array_map(static fn (Depense $d): int => $d->getMontant()->versFcfa(), $this->em->getRepository(Depense::class)->findBy(['engagement' => $e, 'statut' => StatutEcriture::VALIDE]));
+                    $montants[$e->getObservations()] = [$e->getMontant()->versFcfa(), array_sum($paye)];
+                }
+                ksort($montants);
+
+                return $montants;
+            };
+
+            $this->connecter($client, 'rse@example.test');
+            $rapport = $importer();
+            self::assertSame(['creation', 'creation', 'erreur', 'erreur', 'erreur'], array_column($rapport['lignes'], 'statut'));
+            [, , $penalite, $avoir, $resiliation] = array_column($rapport['lignes'], 'ajustement');
+            self::assertSame(['deduire'], $penalite['actions']);
+
+            // Le plus voisin par l'objet d'abord ; un engagement trop petit n'est pas proposé.
+            $possibles = $this->possibles($client, $penalite);
+            self::assertSame(['TRAVAUX CLOISONNEMENT', 'LICENCES'], array_column($possibles, 'objet'));
+            self::assertSame([3_162_400, 3_162_400, 1], [$possibles[0]['montant'], $possibles[0]['paye'], $possibles[0]['paiements']]);
+            $travaux = $possibles[0]['uuid'];
+            $licences = $possibles[1]['uuid'];
+
+            // Soldé, l'engagement ne peut pas descendre sous son paiement : le
+            // RSE dit ce qui a réellement été payé. Et rien sans motif.
+            $this->deduire($client, $penalite, ['engagement' => $travaux, 'motif' => '  ', 'montantPaye' => 2_861_972]);
+            self::assertResponseStatusCodeSame(422);
+            foreach ([null, 3_000_000] as $paye) {
+                $this->deduire($client, $penalite, ['engagement' => $travaux, 'motif' => 'Pénalités de retard', 'montantPaye' => $paye]);
+                self::assertResponseStatusCodeSame(422);
+                self::assertStringContainsString('réellement payé', $this->corps($client)['detail']);
+            }
+            self::assertSame(['LICENCES' => [900_000, 100_000], 'TRAVAUX CLOISONNEMENT' => [3_162_400, 3_162_400]], $vigueur(), 'Un refus ne change rien.');
+
+            $this->deduire($client, $penalite, ['engagement' => $travaux, 'motif' => 'Pénalités de retard', 'montantPaye' => 2_861_972]);
+            self::assertResponseStatusCodeSame(201);
+            // Payé en partie, l'autre garde son paiement tel quel.
+            $this->deduire($client, $avoir, ['engagement' => $licences, 'motif' => 'Avoir du fournisseur']);
+            self::assertResponseStatusCodeSame(201);
+            $attendu = ['LICENCES' => [850_000, 100_000], 'TRAVAUX CLOISONNEMENT' => [2_861_972, 2_861_972]];
+            self::assertSame($attendu, $vigueur());
+            $annule = $this->em->getRepository(Engagement::class)->findOneBy(['uuid' => \Symfony\Component\Uid\Uuid::fromString($travaux)]);
+            self::assertSame(StatutEcriture::ANNULE, $annule?->getStatut());
+            self::assertSame('Pénalités de retard', $annule->getMotifAnnulation());
+
+            // Deux fois la même déduction : refusée.
+            $this->deduire($client, $penalite, ['engagement' => $this->possibles($client, $penalite)[0]['uuid'], 'motif' => 'Encore', 'montantPaye' => 1]);
+            self::assertResponseStatusCodeSame(422);
+            $this->ajuster($client, $penalite, ['action' => 'separer']);
+            self::assertResponseStatusCodeSame(422, 'Une déduction faite ne se remplace pas par un autre ajustement.');
+
+            // Le même fichier, renvoyé tel quel : rien ne se recrée, ni engagement ni paiement.
+            $rapport = $importer();
+            self::assertSame(['existante', 'existante', 'existante', 'existante', 'erreur'], array_column($rapport['lignes'], 'statut'));
+            self::assertStringContainsString('Déduite de « TRAVAUX CLOISONNEMENT »', $rapport['lignes'][2]['messages'][0]);
+            self::assertNull($rapport['lignes'][2]['ajustement']);
+            self::assertSame($attendu, $vigueur());
+
+            // Une seconde déduction sur l'engagement déjà réduit l'annule en
+            // totalité, paiement compris : la ligne ne revient pas pour autant.
+            $reduit = array_column($this->possibles($client, $resiliation), 'uuid', 'montant')[850_000];
+            $this->deduire($client, $resiliation, ['engagement' => $reduit, 'motif' => 'Contrat résilié']);
+            self::assertResponseStatusCodeSame(201);
+            self::assertSame(0, $this->corps($client)['montant']);
+            self::assertSame(0, $importer()['resume']['creations']);
+            self::assertSame(['TRAVAUX CLOISONNEMENT' => [2_861_972, 2_861_972]], $vigueur());
+
+            // L'engagement réduit annulé à la main : la déduction est défaite,
+            // la ligne négative redevient à traiter et l'autre s'importe de nouveau.
+            foreach (['depenses', 'engagements'] as $table) {
+                $this->em->getConnection()->executeStatement("UPDATE {$table} SET statut = 'annule'");
+            }
+            $this->em->clear();
+            $apercu = $this->apercu($client, $fichier());
+            self::assertSame(['creation', 'existante', 'erreur', 'existante', 'existante'], array_column($apercu['lignes'], 'statut'));
+            self::assertSame(['deduire'], $apercu['lignes'][2]['ajustement']['actions']);
+        } finally {
+            $this->rollback();
+        }
+    }
+
+    /** @return array<string, mixed> */
+    private function apercu(KernelBrowser $client, UploadedFile $fichier): array
+    {
+        $client->request('POST', '/api/v1/imports/engagements', files: ['fichier' => $fichier]);
+        self::assertResponseIsSuccessful();
+
+        return $this->corps($client);
+    }
+
+    /**
+     * @param array<string, mixed> $ligne
+     * @param array<string, mixed> $decision
+     */
+    private function ajuster(KernelBrowser $client, array $ligne, array $decision): void
+    {
+        $this->envoyer($client, 'PUT', '', $ligne, $decision);
+    }
+
+    /**
+     * @param array<string, mixed> $ligne
+     * @param array<string, mixed> $decision
+     */
+    private function deduire(KernelBrowser $client, array $ligne, array $decision): void
+    {
+        $this->envoyer($client, 'POST', '/deduction', $ligne, $decision);
+    }
+
+    /**
+     * @param array<string, mixed> $ligne
+     *
+     * @return list<array<string, mixed>>
+     */
+    private function possibles(KernelBrowser $client, array $ligne): array
+    {
+        $this->envoyer($client, 'POST', '/engagements', $ligne, []);
+        self::assertResponseIsSuccessful();
+
+        return $this->corps($client)['donnees'];
+    }
+
+    /**
+     * @param array<string, mixed> $ligne
+     * @param array<string, mixed> $corps
+     */
+    private function envoyer(KernelBrowser $client, string $methode, string $chemin, array $ligne, array $corps): void
+    {
+        $client->request($methode, '/api/v1/ajustements-import'.$chemin, server: ['CONTENT_TYPE' => 'application/json'], content: json_encode(['identite' => $ligne['identite'], 'rang' => $ligne['rang'], ...$corps], \JSON_THROW_ON_ERROR));
     }
 
     public function testLeClasseurDeLaRevueAMiParcours(): void

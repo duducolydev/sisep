@@ -60,22 +60,46 @@ final class ReferentielsImport implements ResetInterface
      */
     public function lignesBudgetaires(): array
     {
+        return array_map(
+            static fn (Activite|SousActivite $cible): string => mb_substr(self::libelleCible($cible), 0, self::LONGUEUR_LISTE),
+            $this->ciblesBudgetaires(),
+        );
+    }
+
+    /**
+     * Les mêmes lignes, en entités.
+     *
+     * @return list<Activite|SousActivite>
+     */
+    public function ciblesBudgetaires(): array
+    {
         $codes = array_keys($this->indexActivites());
         natsort($codes);
-        $valeurs = [];
+        $cibles = [];
         foreach ($codes as $code) {
             $activite = $this->indexActivites()[$code];
             $lignes = $activite->getSousActivitesActives();
-            if (0 === $lignes->count()) {
-                $valeurs[] = mb_substr($activite->getCode().self::SEPARATEUR_LIGNE.$activite->getLibelle(), 0, self::LONGUEUR_LISTE);
-                continue;
-            }
-            foreach ($lignes as $ligne) {
-                $valeurs[] = mb_substr($activite->getCode().self::SEPARATEUR_LIGNE.$ligne->getLibelle(), 0, self::LONGUEUR_LISTE);
-            }
+            array_push($cibles, ...(0 === $lignes->count() ? [$activite] : $lignes->getValues()));
         }
 
-        return $valeurs;
+        return $cibles;
+    }
+
+    /** Une ligne en vigueur, ou une activité en vigueur qui n'en a aucune : là où se portent les engagements. */
+    public function estLigneBudgetaire(Activite|SousActivite $cible): bool
+    {
+        if ($cible->estSupprime()) {
+            return false;
+        }
+
+        return $cible instanceof Activite ? 0 === $cible->getSousActivitesActives()->count() : !$cible->getActivite()->estSupprime();
+    }
+
+    public static function libelleCible(Activite|SousActivite $cible): string
+    {
+        $activite = $cible instanceof Activite ? $cible : $cible->getActivite();
+
+        return $activite->getCode().self::SEPARATEUR_LIGNE.$cible->getLibelle();
     }
 
     /**

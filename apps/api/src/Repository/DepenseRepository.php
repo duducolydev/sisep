@@ -49,6 +49,28 @@ class DepenseRepository extends ServiceEntityRepository
         return $resultat;
     }
 
+    /**
+     * Les mêmes que compterVivantes(), de la plus ancienne à la plus récente.
+     *
+     * @return list<Depense>
+     */
+    public function vivantes(Engagement $engagement): array
+    {
+        /** @var list<Depense> $depenses */
+        $depenses = $this->createQueryBuilder('d')
+            ->andWhere('d.engagement = :engagement')
+            ->andWhere('d.statut <> :annule')
+            ->andWhere('d.supprimeLe IS NULL')
+            ->setParameter('engagement', $engagement)
+            ->setParameter('annule', StatutEcriture::ANNULE)
+            ->orderBy('d.dateDepense', 'ASC')
+            ->addOrderBy('d.id', 'ASC')
+            ->getQuery()
+            ->getResult();
+
+        return $depenses;
+    }
+
     /** Dépenses de l'engagement ni annulées ni supprimées : tant qu'il en porte, il ne s'annule pas. */
     public function compterVivantes(Engagement $engagement): int
     {
@@ -61,6 +83,32 @@ class DepenseRepository extends ServiceEntityRepository
             ->setParameter('annule', StatutEcriture::ANNULE)
             ->getQuery()
             ->getSingleScalarResult();
+    }
+
+    /**
+     * Les mêmes sommes que sommeValidee(), pour tous les engagements d'un
+     * coup : l'aperçu d'un import en demande une par ligne. Jamais pour une
+     * validation, qui relit la sienne sous le verrou de l'engagement.
+     *
+     * @return array<int, int> engagement_id => total validé, en FCFA
+     */
+    public function sommesValidees(): array
+    {
+        /** @var list<array{engagement: int|string, total: int|string}> $lignes */
+        $lignes = $this->createQueryBuilder('d')
+            ->select('IDENTITY(d.engagement) AS engagement, SUM(d.montant) AS total')
+            ->andWhere('d.statut = :statut')
+            ->setParameter('statut', StatutEcriture::VALIDE)
+            ->groupBy('d.engagement')
+            ->getQuery()
+            ->getArrayResult();
+
+        $sommes = [];
+        foreach ($lignes as $ligne) {
+            $sommes[(int) $ligne['engagement']] = (int) $ligne['total'];
+        }
+
+        return $sommes;
     }
 
     /** Somme des dépenses déjà validées pour l'engagement (§ 5.1). */

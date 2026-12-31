@@ -121,10 +121,12 @@ export interface FiltresJournal {
 
 /** Référence lisible d'une écriture budgétaire — absente si la ligne a été supprimée depuis. */
 export interface ReferenceEcriture {
-  activite: { code: string; libelle: string }
-  exercice: number
+  /** Absente d'un ajustement d'import : la ligne du fichier peut n'être rattachée à rien. */
+  activite: { code: string; libelle: string } | null
+  /** Exercice et montant : absents de ce qui n'est pas une écriture (code comptable associé, ajustement d'import). */
+  exercice: number | null
   /** Chaîne : un montant FCFA dépasse la précision sûre d'un nombre JSON. */
-  montant: string
+  montant: string | null
   libelle: string | null
   statut: string | null
 }
@@ -134,7 +136,7 @@ export interface EntreeJournalBudget extends EntreeJournal {
 }
 
 export interface FiltresJournalBudget {
-  /** `dotation`, `engagement` ou `depense` ; absent = les trois. */
+  /** `dotation`, `engagement`, `depense`, `correspondance_comptable` ou `ajustement_import` ; absent = tous. */
   type?: string
   utilisateur?: string
   du?: string

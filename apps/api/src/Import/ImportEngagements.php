@@ -8,12 +8,14 @@ use App\Budget\ControleDateExercice;
 use App\Budget\EngagementValidationService;
 use App\Classeur\Normalisation;
 use App\Entity\Activite;
+use App\Entity\AjustementImport;
 use App\Entity\Depense;
 use App\Entity\Dotation;
 use App\Entity\Engagement;
 use App\Entity\Exercice;
 use App\Entity\SousActivite;
 use App\Entity\Utilisateur;
+use App\Enum\ActionAjustement;
 use App\Enum\NatureEngagement;
 use App\Enum\StatutEcriture;
 use App\Repository\DepenseRepository;
@@ -50,7 +52,8 @@ use Symfony\Component\Security\Core\Exception\AccessDeniedException;
  * signé. Ils sont **appariés** à la ligne positive qu'ils effacent (même
  * ligne budgétaire, même exercice, même montant) et les deux sont écartées —
  * c'est la lecture comptable du fichier. Un négatif sans contrepartie est
- * refusé plutôt que deviné.
+ * refusé plutôt que deviné : c'est au RSE de dire, depuis la fenêtre d'import,
+ * de quel engagement il se déduit (`AjustementsImport`, 31/12/2026).
  *
  * Statut à l'arrivée : brouillon, au nom de la personne qui importe, à
  * valider ensuite (§ 7.2) — **sauf** pour qui détient
@@ -86,8 +89,22 @@ final class ImportEngagements implements DefinitionImport, ModeleFideleAuSource
      */
     private array $verrous = [];
 
+    /**
+     * Relevés une fois par analyse, et non à chaque ligne : un extrait en
+     * porte deux mille. Ne servent qu'à annoncer ; la validation relit tout
+     * sous verrou.
+     *
+     * @var array<int, int> engagement_id => dépenses déjà validées, en FCFA
+     */
+    private array $depensesValidees = [];
+
+    /** @var array<string, Exercice|null> */
+    private array $exercicesLus = [];
+
     public function __construct(
         private readonly ReferentielsImport $referentiels,
+        private readonly RattachementComptable $rattachement,
+        private readonly AjustementsImport $ajustements,
         private readonly ExerciceRepository $exercices,
         private readonly DotationRepository $dotations,
         private readonly EngagementRepository $engagements,
@@ -140,7 +157,7 @@ final class ImportEngagements implements DefinitionImport, ModeleFideleAuSource
             new ColonneImport('dateOperation', 'Date de l\'oppération', false, 'JJ/MM/AAAA. Utilisée comme date d\'engagement si celle-ci est vide.', '15/03/2026', ['Date de l\'opération'], date: true, largeur: 14),
             new ColonneImport('exercice', 'Exercice', false, 'Année budgétaire. À défaut, celle de la date d\'engagement.', '2026', ['Année'], largeur: 10),
             new ColonneImport('nature', 'Nature', true, 'Nature de l\'engagement, telle que dans la liste.', 'Fournitures', ['Nature de la dépense', 'Type'], 'natures', largeur: 30),
-            new ColonneImport('montant', 'Montant (FCFA)', true, 'Montant en FCFA, sans décimales. Un montant négatif efface la ligne positive de même code, même exercice et même montant : les deux sont alors écartées.', '12500000', ['Montant', 'Montant engagé'], largeur: 16),
+            new ColonneImport('montant', 'Montant (FCFA)', true, 'Montant en FCFA, sans décimales. Un montant négatif efface la ligne positive de même code, même exercice et même montant (la plus proche par son objet s\'il y en a plusieurs) : les deux sont alors écartées.', '12500000', ['Montant', 'Montant engagé'], largeur: 16),
             new ColonneImport('date', 'Date d\'engagement', true, 'JJ/MM/AAAA.', '15/03/2026', ['Date', 'Date engagement'], date: true, largeur: 14),
             // La dépense qui solde l'engagement, sur la même ligne. Les
             // trois colonnes vont ensemble : un montant sans date, ou une
@@ -167,6 +184,8 @@ final class ImportEngagements implements DefinitionImport, ModeleFideleAuSource
     public function analyser(array $lignes, bool $miseAJour): array
     {
         $this->verrous = [];
+        $this->exercicesLus = [];
+        $this->depensesValidees = $this->depenses->sommesValidees();
 
         $utilisateur = $this->security->getUser();
         if (!$utilisateur instanceof Utilisateur) {
@@ -174,8 +193,9 @@ final class ImportEngagements implements DefinitionImport, ModeleFideleAuSource
         }
         $validationDirecte = $this->validation->valideDirectement($utilisateur);
 
-        [$existantsParReference, $existantsParEmpreinte, $depensesExistantes] = $this->indexerExistants();
-        $neutralisees = AnnulationsComptables::apparier($lignes);
+        $extrait = $this->ajustements->preparer($lignes);
+        [$existantsParReference, $existantsParEmpreinte, $depensesExistantes] = $this->indexerExistants($extrait->deductions);
+        $neutralisees = AnnulationsComptables::decrire($extrait->paires);
 
         $vuesReference = [];
         $vuesEmpreinte = [];
@@ -185,17 +205,34 @@ final class ImportEngagements implements DefinitionImport, ModeleFideleAuSource
         /** @var array<int, int> $cumulsDepenses montant payé du fichier, par engagement déjà en base */
         $cumulsDepenses = [];
         $verdicts = [];
+        /** @var array<int, array{exercice: ?int, montant: ?int, code: ?string, libelleComptable: ?string, objet: ?string}> $contextes */
+        $contextes = [];
 
-        foreach ($lignes as $numero => $v) {
+        foreach ($extrait->lignes as $numero => $v) {
             $erreurs = [];
+            $cause = LigneImport::CAUSE_AUTRE;
             $reference = LecteurFichierImport::texte($v['reference'] ?? null);
             $libelleLigne = LecteurFichierImport::texte($v['ligne'] ?? null);
             $code = LecteurFichierImport::texte($v['code'] ?? null);
             $montantBrut = AnnulationsComptables::montantSigne($v['montant'] ?? null);
             $libelle = $this->libelleLigne($numero, $reference, $libelleLigne, $montantBrut);
+            $contextes[$numero] = [
+                'exercice' => self::anneeLisible($v['exercice'] ?? null, $v['date'] ?? $v['dateOperation'] ?? null),
+                'montant' => $montantBrut,
+                'code' => $this->rattachement->codeAssociable($code),
+                'libelleComptable' => $libelleLigne,
+                'objet' => LecteurFichierImport::texte($v['observations'] ?? null),
+            ];
 
             if (isset($neutralisees[$numero])) {
                 $verdicts[] = new LigneImport($numero, $libelle, LigneImport::NEUTRALISEE, [$neutralisees[$numero]]);
+
+                continue;
+            }
+            $decision = ($extrait->ajustements[$numero] ?? null)?->getAction();
+            if (ActionAjustement::ECARTER === $decision || ActionAjustement::DEDUIRE === $decision) {
+                // Le détail suit, avec l'auteur de la décision (completer).
+                $verdicts[] = new LigneImport($numero, $libelle, ActionAjustement::ECARTER === $decision ? LigneImport::ECARTEE : LigneImport::EXISTANTE);
 
                 continue;
             }
@@ -210,7 +247,8 @@ final class ImportEngagements implements DefinitionImport, ModeleFideleAuSource
                 // Appariée, la ligne n'arrive pas ici : celle-ci est un
                 // négatif orphelin.
                 $montant = null;
-                $erreurs[] = 'Montant négatif sans ligne positive correspondante (même code, même exercice, même montant) : annulez l\'écriture concernée dans SISEP plutôt que d\'importer son contraire.';
+                $cause = LigneImport::CAUSE_NEGATIF_ISOLE;
+                $erreurs[] = 'Montant négatif sans ligne positive correspondante (même code, même exercice, même montant) : il se déduit de l\'engagement concerné, il ne s\'importe pas.';
             } else {
                 $montant = $this->montantOuZero($v['montant'] ?? null, 'Montant', $erreurs);
             }
@@ -251,11 +289,16 @@ final class ImportEngagements implements DefinitionImport, ModeleFideleAuSource
                     $regularisation = true;
                 } else {
                     $montant = null;
+                    $cause = LigneImport::CAUSE_MONTANT_NUL;
                     $erreurs[] = 'Engagement à 0 FCFA sans dépense : il n\'y a rien à enregistrer sur cette ligne.';
                 }
             }
 
-            $cible = $this->cible($code, $libelleLigne, $erreurs);
+            $cible = $this->ajustements->cible($extrait, $numero, $erreurs);
+            if (null === $cible && null !== $code) {
+                // Avant les autres : sans ligne budgétaire, corriger le reste ne sert à rien.
+                $cause = LigneImport::CAUSE_CODE_INCONNU;
+            }
             $nature = ReferentielsImport::natureEngagement(LecteurFichierImport::texte($v['nature'] ?? null), $erreurs);
             if (null === LecteurFichierImport::texte($v['nature'] ?? null)) {
                 $erreurs[] = 'La nature est requise.';
@@ -282,7 +325,7 @@ final class ImportEngagements implements DefinitionImport, ModeleFideleAuSource
             }
 
             if ([] !== $erreurs || null === $cible || null === $exercice || null === $nature || null === $montant || null === $date) {
-                $verdicts[] = LigneImport::erreur($numero, $libelle, $erreurs);
+                $verdicts[] = LigneImport::erreur($numero, $libelle, $erreurs, $cause);
 
                 continue;
             }
@@ -312,6 +355,11 @@ final class ImportEngagements implements DefinitionImport, ModeleFideleAuSource
 
             // --- L'engagement est-il déjà là ? ---------------------------
             if (null !== $existant) {
+                if ($extrait->deductions->estSolde($existant)) {
+                    $verdicts[] = new LigneImport($numero, $libelle, LigneImport::EXISTANTE, ['Engagement annulé en totalité par une déduction faite à l\'import : ligne ignorée.']);
+
+                    continue;
+                }
                 if (null === $depenseMontant) {
                     $verdicts[] = new LigneImport($numero, $libelle, LigneImport::EXISTANTE, [\sprintf(
                         'Engagement déjà enregistré (%s, %s) : ligne ignorée. Il se corrige ou s\'annule dans SISEP.',
@@ -384,7 +432,128 @@ final class ImportEngagements implements DefinitionImport, ModeleFideleAuSource
             $verdicts[] = new LigneImport($numero, $libelle, LigneImport::CREATION, $messages, $application);
         }
 
-        return $verdicts;
+        $encoreEnBase = $this->neutraliseesEnBase($extrait, $existantsParReference, $existantsParEmpreinte, $vuesReference, $vuesEmpreinte);
+
+        return array_map(fn (LigneImport $l): LigneImport => $l->situer(...$contextes[$l->ligne])->completer(
+            [
+                ...(isset($extrait->ajustements[$l->ligne]) ? [self::decisionLisible($extrait->ajustements[$l->ligne])] : []),
+                ...(isset($encoreEnBase[$l->ligne]) ? ['Attention : l\'engagement de cette ligne est déjà enregistré dans SISEP, où il compte toujours. Annulez-le depuis sa ligne budgétaire.'] : []),
+            ],
+            $this->ajustementsPossibles($extrait, $l),
+        ), $verdicts);
+    }
+
+    private static function decisionLisible(AjustementImport $ajustement): string
+    {
+        return \sprintf('%s (%s, le %s)', $ajustement->getResume(), $ajustement->getAjustePar()->getNomComplet(), $ajustement->getModifieLe()->format('d/m/Y'));
+    }
+
+    /**
+     * Ce que la fenêtre d'import peut décider pour une ligne. Une paire se
+     * règle depuis ses deux lignes, mais la décision porte toujours sur la
+     * négative : c'est elle qui en efface une autre. Une ligne déjà
+     * enregistrée ne s'ajuste plus ici, elle se corrige dans SISEP.
+     *
+     * @return array<string, mixed>|null
+     */
+    private function ajustementsPossibles(LignesAjustees $extrait, LigneImport $verdict): ?array
+    {
+        $numero = $verdict->ligne;
+        $avec = null;
+        foreach (LigneImport::NEUTRALISEE === $verdict->statut ? $extrait->paires : [] as $paire) {
+            if (\in_array($numero, [$paire['negatif'], $paire['positif']], true)) {
+                $numero = $paire['negatif'];
+                $avec = $paire['positif'];
+            }
+        }
+
+        $candidates = array_values(array_diff($extrait->candidates[$numero] ?? [], [$avec]));
+        $actions = match (true) {
+            LigneImport::NEUTRALISEE === $verdict->statut => [ActionAjustement::SEPARER],
+            LigneImport::CAUSE_NEGATIF_ISOLE === $verdict->cause => [ActionAjustement::DEDUIRE],
+            LigneImport::CAUSE_MONTANT_NUL === $verdict->cause => [ActionAjustement::ECARTER],
+            // Un code qui s'associe se règle pour toutes ses lignes à la fois.
+            LigneImport::CAUSE_AUTRE === $verdict->cause,
+            LigneImport::CAUSE_CODE_INCONNU === $verdict->cause && null === $verdict->code => [ActionAjustement::MODIFIER],
+            default => [],
+        };
+        if ([] !== $candidates && [] !== array_intersect([ActionAjustement::SEPARER->value, ActionAjustement::DEDUIRE->value], array_column($actions, 'value'))) {
+            $actions[] = ActionAjustement::APPARIER;
+        }
+        $decision = ($extrait->ajustements[$numero] ?? null)?->getAction();
+        if (null !== $decision && ActionAjustement::DEDUIRE !== $decision && !\in_array($verdict->statut, [LigneImport::EXISTANTE, LigneImport::MISE_A_JOUR], true)) {
+            if (ActionAjustement::MODIFIER === $decision && !\in_array(ActionAjustement::MODIFIER, $actions, true)) {
+                $actions[] = ActionAjustement::MODIFIER;
+            }
+            $actions[] = ActionAjustement::RETIRE;
+        }
+        if ([] === $actions) {
+            return null;
+        }
+
+        $identifier = static fn (int $n): array => ['ligne' => $n, 'identite' => $extrait->identites[$n]->champs, 'rang' => $extrait->identites[$n]->rang];
+
+        $corrections = null;
+        if (ActionAjustement::MODIFIER === $decision) {
+            $ligneChoisie = $extrait->ajustements[$numero]->getCible();
+            $corrections = [...$extrait->ajustements[$numero]->getValeurs(), 'ligne' => $ligneChoisie?->getUuid()->toRfc4122()];
+        }
+
+        return [
+            ...$identifier($numero),
+            'corrections' => $corrections,
+            'actions' => array_column($actions, 'value'),
+            'candidates' => \in_array(ActionAjustement::APPARIER, $actions, true) ? array_map($identifier, $candidates) : [],
+        ];
+    }
+
+    /**
+     * Les lignes neutralisées dont l'engagement est pourtant en base : un
+     * rapprochement a changé depuis un premier import. Elles ne s'annulent pas
+     * d'elles-mêmes, il faut le dire. Une ligne identique et retenue peut
+     * partager leur empreinte : seul l'excédent compte.
+     *
+     * @param array<string, Engagement>       $parReference
+     * @param array<string, list<Engagement>> $parEmpreinte
+     * @param array<string, int>              $vuesReference
+     * @param array<string, int>              $vuesEmpreinte
+     *
+     * @return array<int, true>
+     */
+    private function neutraliseesEnBase(LignesAjustees $extrait, array $parReference, array $parEmpreinte, array $vuesReference, array $vuesEmpreinte): array
+    {
+        $trouvees = [];
+        foreach ($extrait->paires as ['positif' => $numero]) {
+            $v = $extrait->lignes[$numero];
+            $ignorees = [];
+            $cible = $this->ajustements->cible($extrait, $numero, $ignorees);
+            $annee = $extrait->identites[$numero]->annee();
+            $exercice = null !== $cible && null !== $annee ? $this->exercice($cible, $annee, $ignorees) : null;
+            if (null === $cible || null === $exercice) {
+                continue;
+            }
+
+            $reference = LecteurFichierImport::texte($v['reference'] ?? null);
+            if (null !== $reference) {
+                $cle = $this->cleReference($exercice, $reference);
+                $engagement = isset($vuesReference[$cle]) ? null : ($parReference[$cle] ?? null);
+            } else {
+                $nature = ReferentielsImport::natureEngagement(LecteurFichierImport::texte($v['nature'] ?? null), $ignorees);
+                $date = ReferentielsImport::date($v['date'] ?? null, 'Date', $ignorees) ?? ReferentielsImport::date($v['dateOperation'] ?? null, 'Date', $ignorees);
+                $montant = $extrait->identites[$numero]->montant();
+                if (null === $nature || null === $date || null === $montant) {
+                    continue;
+                }
+                $cle = $this->cleEmpreinte($cible, $exercice, $date, $nature, $montant, LecteurFichierImport::texte($v['observations'] ?? null));
+                $rang = $vuesEmpreinte[$cle] = ($vuesEmpreinte[$cle] ?? 0) + 1;
+                $engagement = $parEmpreinte[$cle][$rang - 1] ?? null;
+            }
+            if (null !== $engagement && !$extrait->deductions->estSolde($engagement)) {
+                $trouvees[$numero] = true;
+            }
+        }
+
+        return $trouvees;
     }
 
     /**
@@ -446,7 +615,7 @@ final class ImportEngagements implements DefinitionImport, ModeleFideleAuSource
 
         $cle = (int) $engagement->getId();
         $cumuls[$cle] = ($cumuls[$cle] ?? 0) + $montant;
-        $total = $this->depenses->sommeValidee($engagement)->ajouter(Montant::fromFcfa($cumuls[$cle]));
+        $total = Montant::fromFcfa($this->depensesValidees[$cle] ?? 0)->ajouter(Montant::fromFcfa($cumuls[$cle]));
         if ($total->estSuperieurA($engagement->getMontant())) {
             $messages[] = \sprintf(
                 'Attention : le décaissement atteindrait %s pour un engagement de %s — au-delà, la dépense reste en brouillon.',
@@ -461,18 +630,31 @@ final class ImportEngagements implements DefinitionImport, ModeleFideleAuSource
      * engagement annulé libère sa place : corriger une écriture, c'est
      * l'annuler puis la saisir ou l'importer de nouveau.
      *
+     * Exception : l'engagement annulé par une déduction. La ligne du fichier
+     * porte toujours son ancien montant ; elle désigne donc celui qui l'a
+     * remplacé, ou l'engagement annulé lui-même s'il l'a été en totalité.
+     *
      * @return array{0: array<string, Engagement>, 1: array<string, list<Engagement>>, 2: array<string, true>}
      */
-    private function indexerExistants(): array
+    private function indexerExistants(ChaineDeductions $deductions): array
     {
         $parReference = [];
         $parEmpreinte = [];
-        foreach ($this->engagements->findBy(['supprimeLe' => null]) as $engagement) {
-            if (StatutEcriture::ANNULE === $engagement->getStatut()) {
+        foreach ($this->engagements->findBy(['supprimeLe' => null], ['id' => 'ASC']) as $engagement) {
+            if ($deductions->estRemplacant($engagement)) {
+                continue;
+            }
+            $solde = $deductions->estSolde($engagement);
+            $actuel = $solde ? $engagement : $deductions->enVigueur($engagement);
+            if (null === $actuel) {
                 continue;
             }
             if (null !== $engagement->getReferenceMarche()) {
-                $parReference[$this->cleReference($engagement->getExercice(), $engagement->getReferenceMarche())] = $engagement;
+                $cle = $this->cleReference($engagement->getExercice(), $engagement->getReferenceMarche());
+                // Une référence reprise après une annulation totale désigne l'engagement en vigueur.
+                if (!$solde || !isset($parReference[$cle])) {
+                    $parReference[$cle] = $actuel;
+                }
 
                 continue;
             }
@@ -484,7 +666,7 @@ final class ImportEngagements implements DefinitionImport, ModeleFideleAuSource
                 $engagement->getMontant()->versFcfa(),
                 $engagement->getObservations(),
             );
-            $parEmpreinte[$cle][] = $engagement;
+            $parEmpreinte[$cle][] = $actuel;
         }
 
         // Les dépenses déjà rattachées : recharger un extrait enrichi des
@@ -501,40 +683,20 @@ final class ImportEngagements implements DefinitionImport, ModeleFideleAuSource
                 $depense->getReferencePaiement(),
             )] = true;
         }
+        foreach ($deductions->paiementsRepris() as $p) {
+            $depenses[$this->cleDepense($p['engagement'], $p['date'], $p['montant'], $p['reference'])] = true;
+        }
 
         return [$parReference, $parEmpreinte, $depenses];
     }
 
-    /**
-     * La ligne budgétaire visée : par le code comptable quand il est donné,
-     * sinon par la valeur « code — libellé » de la liste du modèle.
-     *
-     * @param list<string> $erreurs
-     */
-    private function cible(?string $code, ?string $libelleLigne, array &$erreurs): Activite|SousActivite|null
+    /** Exercice de la ligne pour l'aperçu, refusée comprise : celui de la colonne, sinon l'année de la date. */
+    private static function anneeLisible(string|float|int|null $exercice, string|float|int|null $date): ?int
     {
-        if (null !== $code) {
-            $valeur = CodesComptables::ligneBudgetaire($code, $libelleLigne);
-            if (null === $valeur) {
-                $erreurs[] = \sprintf(
-                    'Code comptable « %s »%s sans ligne budgétaire connue dans SISEP : complétez la table de correspondance, ou créez la ligne au PTBA.',
-                    $code,
-                    null !== $libelleLigne ? \sprintf(' (« %s »)', $libelleLigne) : '',
-                );
+        $ignorees = [];
 
-                return null;
-            }
-
-            return $this->referentiels->cibleBudgetaire($valeur, $erreurs);
-        }
-
-        if (null === $libelleLigne) {
-            $erreurs[] = 'La ligne budgétaire est requise : indiquez le code comptable, ou choisissez la ligne dans la liste.';
-
-            return null;
-        }
-
-        return $this->referentiels->cibleBudgetaire($libelleLigne, $erreurs);
+        return ReferentielsImport::entier($exercice, 'Exercice', $ignorees, 2000, 2100)
+            ?? (($lue = ReferentielsImport::date($date, 'Date', $ignorees)) ? (int) $lue->format('Y') : null);
     }
 
     /**
@@ -608,7 +770,12 @@ final class ImportEngagements implements DefinitionImport, ModeleFideleAuSource
     private function exercice(Activite|SousActivite $cible, int $annee, array &$erreurs): ?Exercice
     {
         $activite = $cible instanceof Activite ? $cible : $cible->getActivite();
-        $exercice = $this->exercices->trouverParAnnee($activite->getSousComposante()->getComposante()->getProjet(), $annee);
+        $projet = $activite->getSousComposante()->getComposante()->getProjet();
+        $cle = $projet->getId().'|'.$annee;
+        if (!\array_key_exists($cle, $this->exercicesLus)) {
+            $this->exercicesLus[$cle] = $this->exercices->trouverParAnnee($projet, $annee);
+        }
+        $exercice = $this->exercicesLus[$cle];
         if (null === $exercice) {
             $erreurs[] = \sprintf('Exercice %d inconnu dans SISEP.', $annee);
 
@@ -627,7 +794,7 @@ final class ImportEngagements implements DefinitionImport, ModeleFideleAuSource
     {
         $debut = $reference ?? $ligne ?? \sprintf('Ligne %d', $numero);
 
-        return trim(mb_substr($debut, 0, 80).(null !== $montant ? ' — '.Montant::fromFcfa(abs($montant))->formater() : ''));
+        return trim(mb_substr($debut, 0, 80).(null !== $montant ? ' — '.($montant < 0 ? '−' : '').Montant::fromFcfa(abs($montant))->formater() : ''));
     }
 
     private function cleReference(Exercice $exercice, string $reference): string

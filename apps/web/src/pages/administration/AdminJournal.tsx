@@ -14,6 +14,8 @@ const TYPES_ENTITE = [
   'dotation',
   'engagement',
   'depense',
+  'correspondance_comptable',
+  'ajustement_import',
   'indicateur',
   'indicateur_valeur',
   'structure',

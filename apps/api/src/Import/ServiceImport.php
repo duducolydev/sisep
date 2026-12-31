@@ -37,6 +37,30 @@ final class ServiceImport
     }
 
     /**
+     * Les lignes en erreur, telles qu'elles sont dans le fichier, avec leur
+     * motif : de quoi les renvoyer à qui a produit l'extrait.
+     *
+     * @return array{colonnes: list<ColonneImport>, lignes: list<array{verdict: LigneImport, valeurs: array<string, string|float|int|null>}>}
+     */
+    public function lignesEnErreur(DefinitionImport $definition, UploadedFile $fichier, bool $miseAJour): array
+    {
+        $lecture = $this->lecteur->lire($fichier, $definition->colonnes());
+        $presentes = array_keys(array_merge(...array_values($lecture['lignes'])));
+
+        $lignes = [];
+        foreach ($definition->analyser($lecture['lignes'], $miseAJour) as $verdict) {
+            if (LigneImport::ERREUR === $verdict->statut) {
+                $lignes[] = ['verdict' => $verdict, 'valeurs' => $lecture['lignes'][$verdict->ligne]];
+            }
+        }
+
+        return [
+            'colonnes' => array_values(array_filter($definition->colonnes(), static fn (ColonneImport $c): bool => \in_array($c->cle, $presentes, true))),
+            'lignes' => $lignes,
+        ];
+    }
+
+    /**
      * @return array<string, mixed>
      */
     public function importer(DefinitionImport $definition, UploadedFile $fichier, bool $miseAJour, bool $appliquer): array
@@ -75,6 +99,7 @@ final class ServiceImport
                 'existantes' => $compter(LigneImport::EXISTANTE),
                 'doublons' => $compter(LigneImport::DOUBLON),
                 'neutralisees' => $compter(LigneImport::NEUTRALISEE),
+                'ecartees' => $compter(LigneImport::ECARTEE),
                 'erreurs' => $compter(LigneImport::ERREUR),
             ],
             'lignes' => array_map(static fn (LigneImport $l) => $l->versTableau(), $verdicts),

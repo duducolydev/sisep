@@ -4,10 +4,14 @@ declare(strict_types=1);
 
 namespace App\Http;
 
+use App\Entity\AjustementImport;
+use App\Entity\CorrespondanceComptable;
 use App\Entity\Depense;
 use App\Entity\Dotation;
 use App\Entity\Engagement;
 use App\Entity\JournalActivite;
+use App\Repository\AjustementImportRepository;
+use App\Repository\CorrespondanceComptableRepository;
 use App\Repository\DepenseRepository;
 use App\Repository\DotationRepository;
 use App\Repository\EngagementRepository;
@@ -27,12 +31,14 @@ use App\Repository\EngagementRepository;
 final class ReferenceEcritureBudgetaireResolver
 {
     /** Types d'entité que le journal considère comme des écritures budgétaires. */
-    public const TYPES = ['dotation', 'engagement', 'depense'];
+    public const TYPES = ['dotation', 'engagement', 'depense', 'correspondance_comptable', 'ajustement_import'];
 
     public function __construct(
         private readonly DotationRepository $dotations,
         private readonly EngagementRepository $engagements,
         private readonly DepenseRepository $depenses,
+        private readonly CorrespondanceComptableRepository $correspondances,
+        private readonly AjustementImportRepository $ajustements,
     ) {
     }
 
@@ -61,8 +67,53 @@ final class ReferenceEcritureBudgetaireResolver
         foreach ($this->depenses->findBy(['id' => array_values($idsParType['depense'] ?? [])]) as $depense) {
             $references['depense:'.$depense->getId()] = $this->referenceDepense($depense);
         }
+        foreach ($this->correspondances->findBy(['id' => array_values($idsParType['correspondance_comptable'] ?? [])]) as $correspondance) {
+            $references['correspondance_comptable:'.$correspondance->getId()] = $this->referenceCorrespondance($correspondance);
+        }
+        foreach ($this->ajustements->findBy(['id' => array_values($idsParType['ajustement_import'] ?? [])]) as $ajustement) {
+            $references['ajustement_import:'.$ajustement->getId()] = $this->referenceAjustement($ajustement);
+        }
 
         return $references;
+    }
+
+    /**
+     * Pas une écriture, mais elle décide où les écritures d'un code sont
+     * imputées : ni exercice ni montant à montrer.
+     *
+     * @return array<string, mixed>
+     */
+    private function referenceCorrespondance(CorrespondanceComptable $correspondance): array
+    {
+        $activite = $correspondance->getActiviteParente();
+
+        return [
+            'activite' => ['code' => $activite->getCode(), 'libelle' => $activite->getLibelle()],
+            'exercice' => null,
+            'montant' => null,
+            'libelle' => \sprintf('%s → %s', $correspondance->getCode(), $correspondance->getCible()->getLibelle()),
+            'statut' => null,
+        ];
+    }
+
+    /**
+     * La ligne du fichier, telle qu'elle y est : elle peut n'être rattachée à
+     * aucune activité connue. Le montant, signé, se lit dans l'état de l'entrée.
+     *
+     * @return array<string, mixed>
+     */
+    private function referenceAjustement(AjustementImport $ajustement): array
+    {
+        $origine = $ajustement->getOrigine();
+        $annee = $origine['exercice'] ?? '';
+
+        return [
+            'activite' => null,
+            'exercice' => ctype_digit($annee) ? (int) $annee : null,
+            'montant' => null,
+            'libelle' => ($origine['objet'] ?? '') ?: ($origine['ligne'] ?? ''),
+            'statut' => null,
+        ];
     }
 
     /** @return array<string, mixed> */

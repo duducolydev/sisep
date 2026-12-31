@@ -52,6 +52,7 @@ final class ReferentielApplicatif
             ['budget.validation_directe', 'budget', 'Engagements et dépenses validés dès leur saisie, sans second contrôle'],
             ['budget.dotation.reviser', 'budget', 'Réviser le montant notifié d\'une dotation'],
             ['budget.ecriture.corriger', 'budget', 'Annuler une écriture validée, avec un motif, pour la corriger'],
+            ['budget.code_comptable.associer', 'budget', 'Associer un code comptable à une ligne du PTBA, à l\'import des engagements'],
             ['indicateurs.consulter', 'indicateurs', 'Consulter le catalogue des indicateurs de performance'],
             ['indicateurs.definir', 'indicateurs', 'Définir un indicateur'],
             ['indicateurs.saisir', 'indicateurs', "Saisir une valeur d'indicateur"],
@@ -137,6 +138,7 @@ final class ReferentielApplicatif
             'activites.consulter', 'activites.creer', 'activites.modifier', 'activites.valider',
             'budget.engagement.saisir', 'budget.engagement.valider',
             'budget.depense.saisir', 'budget.depense.valider', 'budget.validation_directe', 'budget.dotation.reviser', 'budget.ecriture.corriger',
+            'budget.code_comptable.associer',
             'indicateurs.consulter', 'indicateurs.definir', 'indicateurs.saisir', 'indicateurs.valider', 'indicateurs.validation_directe', 'indicateurs.inviter',
             'parties_prenantes.consulter', 'journal.consulter', 'exports.generer', 'graphiques.exporter', 'initiatives.consulter', 'initiatives.gerer', 'admin.parametres',
             'rh.consulter', 'rh.gerer', 'documents.gerer',
@@ -186,9 +188,11 @@ final class ReferentielApplicatif
         // est réservé au RSE (décisions du 28/10/2026 et du 03/11/2026). Et
         // budget.dotation.reviser et budget.ecriture.corriger (décisions du
         // 09/11/2026) : changer un plafond ou défaire une écriture validée sont
-        // des décisions budgétaires, réservées au RSE et au coordonnateur.
+        // des décisions budgétaires, réservées au RSE et au coordonnateur. Et
+        // budget.code_comptable.associer (décision du 31/12/2026), au seul RSE :
+        // c'est choisir la ligne qui portera toutes les dépenses d'un code.
         $administrateur = new Role('administrateur', 'Administrateur', true);
-        $accorder($administrateur, $permissions, array_values(array_diff(array_keys($permissions), ['budget.validation_directe', 'indicateurs.validation_directe', 'budget.dotation.reviser', 'budget.ecriture.corriger'])));
+        $accorder($administrateur, $permissions, array_values(array_diff(array_keys($permissions), ['budget.validation_directe', 'indicateurs.validation_directe', 'budget.dotation.reviser', 'budget.ecriture.corriger', 'budget.code_comptable.associer'])));
         $this->em->persist($administrateur);
 
         $lecteur = new Role('lecteur', 'Lecteur', true);

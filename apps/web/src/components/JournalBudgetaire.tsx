@@ -11,6 +11,8 @@ const TYPES = [
   { valeur: 'dotation', libelle: 'Dotations' },
   { valeur: 'engagement', libelle: 'Engagements' },
   { valeur: 'depense', libelle: 'Dépenses' },
+  { valeur: 'correspondance_comptable', libelle: 'Codes comptables' },
+  { valeur: 'ajustement_import', libelle: "Ajustements d'import" },
 ]
 
 const LIBELLES_ACTION: Record<string, string> = {
@@ -24,6 +26,8 @@ const LIBELLES_TYPE: Record<string, string> = {
   dotation: 'Dotation',
   engagement: 'Engagement',
   depense: 'Dépense',
+  correspondance_comptable: 'Code comptable',
+  ajustement_import: "Ajustement d'import",
   budget: "Écritures d'essai",
 }
 
@@ -134,7 +138,7 @@ export function JournalBudgetaire() {
                       <Reference entree={entree} />
                     </td>
                     <td className="chiffres px-3 py-2 text-right whitespace-nowrap">
-                      {entree.reference === null ? '—' : formaterFcfa(Number(entree.reference.montant))}
+                      {entree.reference === null || entree.reference.montant === null ? '—' : formaterFcfa(Number(entree.reference.montant))}
                     </td>
                     <td className="px-3 py-2 text-right">
                       <Bouton
@@ -204,10 +208,10 @@ function Reference({ entree }: { entree: EntreeJournalBudget }) {
 
   return (
     <span>
-      <span className="chiffres mr-1 text-muted">{entree.reference.activite.code}</span>
+      {entree.reference.activite !== null && <span className="chiffres mr-1 text-muted">{entree.reference.activite.code}</span>}
       {type}
       {entree.reference.libelle !== null && <span className="text-muted"> — {entree.reference.libelle}</span>}
-      <span className="chiffres ml-1 text-muted">({entree.reference.exercice})</span>
+      {entree.reference.exercice !== null && <span className="chiffres ml-1 text-muted">({entree.reference.exercice})</span>}
     </span>
   )
 }
@@ -229,6 +233,15 @@ const CHAMPS_TECHNIQUES = new Set([
   'sousActivite',
   'exercice',
   'engagement',
+  'associePar',
+  // Ajustement d'import : le résumé et le motif disent la décision.
+  'ajustePar',
+  'empreinte',
+  'rang',
+  'origine',
+  'valeurs',
+  'engagementOrigine',
+  'engagementRemplacant',
 ])
 
 /** Champs dont la valeur est un montant FCFA entier, à présenter comme tel. */

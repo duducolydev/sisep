@@ -236,6 +236,18 @@ Les boutons **Importer des engagements** et **Importer des dépenses** (gestionn
 - Les écritures arrivent **en brouillon**, au nom de la personne qui importe — y compris pour le Responsable suivi-évaluation : un import se relit avant d'être validé. Elles se valident ensuite dans **Écritures à valider** (partie 5.2), **par une autre personne**, sauf pour le Responsable suivi-évaluation, qui valide lui-même ce qu'il a importé.
 - L'aperçu signale déjà ce que la validation refusera : une ligne sans dotation sur l'exercice (ligne refusée), un total engagé au-delà de la dotation ou un total payé au-delà de l'engagé (ligne acceptée, avec un avertissement).
 - Une écriture déjà présente (même référence) n'est pas réimportée : elle se corrige ou s'annule dans SISEP. Un engagement annulé libère sa référence, qui peut alors être réimportée.
+- **Lire l'aperçu.** Les compteurs (à créer, à mettre à jour, neutralisées, erreurs…) sont des filtres : cliquez sur l'un d'eux pour ne voir que ses lignes. S'y ajoutent la cause de l'erreur, l'exercice, « Avec avertissement » et une recherche. Les filtres ne changent pas ce qui sera importé.
+- **Associer un code comptable inconnu** (Responsable suivi-évaluation). La fenêtre liste chaque code que SISEP ne connaît pas, avec son nombre de lignes et son montant. Choisissez la ligne du PTBA, puis **Associer et réanalyser** : le choix vaut pour toutes les lignes du code et pour les imports suivants. **Changer** corrige une association ; les écritures déjà importées restent sur l'ancienne ligne, annulez-les avant de réimporter le même fichier.
+- **Ajuster une ligne** (Responsable suivi-évaluation). Des boutons apparaissent dans le détail des lignes à régler :
+  - **Déduire d'un engagement**, pour un montant négatif (pénalité, désistement) : choisissez l'engagement et indiquez le motif. Si le paiement enregistré dépasse le nouveau montant, SISEP demande ce qui a réellement été payé. L'ancien engagement est annulé et ressaisi au montant réduit **tout de suite**, sans attendre l'import.
+  - **Séparer la paire** ou **Choisir une autre ligne**, quand une annulation a été rapprochée de la mauvaise ligne.
+  - **Écarter la ligne**, pour une ligne à 0 FCFA sans dépense : elle ne reviendra plus dans les erreurs.
+  - **Corriger la ligne**, pour une ligne du PTBA, une nature, une date ou un objet refusés. Le montant ne se corrige pas ici.
+  - **Revenir au fichier** annule l'ajustement, sauf une déduction : celle-ci se défait en annulant l'engagement dans SISEP.
+
+  Après vos ajustements, cliquez sur **Réanalyser**, puis importez. SISEP les retient : le même fichier, ou le suivant, les retrouvera.
+- Si l'aperçu signale qu'une ligne neutralisée est **déjà enregistrée**, annulez son engagement depuis sa ligne budgétaire : SISEP ne le fait pas de lui-même.
+- **Exporter les erreurs** produit un fichier Excel des seules lignes refusées, avec leur motif, à renvoyer à la comptabilité.
 
 ### 5.2 Écritures à valider
 

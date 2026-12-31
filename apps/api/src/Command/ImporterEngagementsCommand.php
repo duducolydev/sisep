@@ -10,11 +10,13 @@ use App\Entity\Dotation;
 use App\Entity\Exercice;
 use App\Entity\SousActivite;
 use App\Entity\Utilisateur;
+use App\Enum\ActionAjustement;
+use App\Import\AjustementsImport;
 use App\Import\AnnulationsComptables;
-use App\Import\CodesComptables;
 use App\Import\ImportInvalideException;
 use App\Import\LecteurFichierImport;
 use App\Import\LigneImport;
+use App\Import\RattachementComptable;
 use App\Import\ReferentielsImport;
 use App\Import\ServiceImport;
 use App\Repository\DotationRepository;
@@ -69,7 +71,8 @@ final class ImporterEngagementsCommand extends Command
     public function __construct(
         private readonly ServiceImport $service,
         private readonly LecteurFichierImport $lecteur,
-        private readonly ReferentielsImport $referentiels,
+        private readonly RattachementComptable $rattachement,
+        private readonly AjustementsImport $ajustements,
         private readonly ProjetRepository $projets,
         private readonly ExerciceRepository $exercices,
         private readonly DotationRepository $dotations,
@@ -262,28 +265,32 @@ final class ImporterEngagementsCommand extends Command
         // cela, un négatif orphelin rabaisserait la dotation sous ce qui est
         // réellement importé, et les dernières lignes de la ligne
         // budgétaire resteraient en brouillon.
-        $neutralisees = AnnulationsComptables::apparier($lignes);
+        // Un négatif que le RSE a déduit d'un engagement compte, lui : cet
+        // engagement est importé au montant réduit.
+        $extrait = $this->ajustements->preparer($lignes);
+        $neutralisees = AnnulationsComptables::decrire($extrait->paires);
 
         /** @var array<string, array{0: Activite|SousActivite, 1: Exercice, 2: int}> $totaux */
         $totaux = [];
         $inconnus = [];
-        foreach ($lignes as $numero => $v) {
+        foreach ($extrait->lignes as $numero => $v) {
             $code = LecteurFichierImport::texte($v['code'] ?? null);
             $libelleLigne = LecteurFichierImport::texte($v['ligne'] ?? null);
             $montant = AnnulationsComptables::montantSigne($v['montant'] ?? null);
             $annee = $this->annee($v);
-            if (null === $montant || $montant <= 0 || null === $annee || isset($neutralisees[$numero])) {
+            $decision = $extrait->ajustements[$numero] ?? null;
+            $deduit = ActionAjustement::DEDUIRE === $decision?->getAction();
+            if (null === $montant || ($montant <= 0 && !$deduit) || null === $annee || isset($neutralisees[$numero])) {
                 continue;
             }
 
-            $valeur = null !== $code ? CodesComptables::ligneBudgetaire($code, $libelleLigne) : $libelleLigne;
-            if (null === $valeur) {
-                $inconnus[(string) $code] = true;
+            if (null !== $code && null === $decision?->getCible() && !$this->rattachement->connait($code, $libelleLigne)) {
+                $inconnus[$code] = true;
 
                 continue;
             }
             $erreurs = [];
-            $cible = $this->referentiels->cibleBudgetaire($valeur, $erreurs);
+            $cible = $this->ajustements->cible($extrait, $numero, $erreurs);
             $exercice = $this->exercices->trouverParAnnee($projet, $annee);
             if (null === $cible || null === $exercice) {
                 continue;
@@ -398,9 +405,11 @@ final class ImporterEngagementsCommand extends Command
         $io->definitionList(
             ['Lignes' => (string) $resume['lignes']],
             ['Créées' => (string) $resume['creations']],
+            ['Mises à jour (dépense rattachée)' => (string) $resume['misesAJour']],
             ['Déjà présentes' => (string) $resume['existantes']],
             ['Doublons' => (string) $resume['doublons']],
             ['Neutralisées (annulations appariées)' => (string) $resume['neutralisees']],
+            ['Écartées à l\'import' => (string) $resume['ecartees']],
             ['Erreurs' => (string) $resume['erreurs']],
         );
 

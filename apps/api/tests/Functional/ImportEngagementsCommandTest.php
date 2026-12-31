@@ -6,7 +6,10 @@ namespace App\Tests\Functional;
 
 use App\Amorcage\ReferentielApplicatif;
 use App\Entity\Activite;
+use App\Entity\AjustementImport;
 use App\Entity\Composante;
+use App\Entity\CorrespondanceComptable;
+use App\Entity\Dotation;
 use App\Entity\Engagement;
 use App\Entity\Exercice;
 use App\Entity\Projet;
@@ -14,8 +17,10 @@ use App\Entity\SousActivite;
 use App\Entity\SousComposante;
 use App\Entity\Structure;
 use App\Entity\Utilisateur;
+use App\Enum\ActionAjustement;
 use App\Enum\StatutEcriture;
 use App\Enum\TypeStructure;
+use App\Import\IdentiteLigneImport;
 use App\Repository\DotationRepository;
 use Doctrine\ORM\EntityManagerInterface;
 use PhpOffice\PhpSpreadsheet\Spreadsheet;
@@ -105,6 +110,83 @@ final class ImportEngagementsCommandTest extends KernelTestCase
             $this->em->clear();
             self::assertCount(3, $this->em->getRepository(Engagement::class)->findBy(['exercice' => $exercice2024]));
             self::assertStringContainsString('Déjà présentes 3', (string) preg_replace('/\s+/', ' ', $tester->getDisplay()));
+        } finally {
+            $this->rollback();
+        }
+    }
+
+    /**
+     * Un code associé à l'écran par le RSE vaut aussi pour la commande : la
+     * dotation reconstituée doit couvrir ce que l'import retient, sans quoi
+     * ces lignes resteraient en brouillon.
+     */
+    public function testUnCodeAssocieALEcranCompteDansLaDotationReconstituee(): void
+    {
+        $tester = $this->demarrer();
+
+        try {
+            $activite = $this->em->getRepository(Activite::class)->findOneBy(['code' => '4.1.1']);
+            $auteur = $this->em->getRepository(Utilisateur::class)->findOneBy(['email' => 'rse.extrait@example.test']);
+            self::assertNotNull($activite);
+            self::assertNotNull($auteur);
+            $this->em->persist(new CorrespondanceComptable('12221', $activite, 'Analyse approfondie', $auteur));
+            $this->em->flush();
+
+            $tester->execute([
+                'fichier' => $this->fichier,
+                '--auteur' => 'rse.extrait@example.test',
+                '--creer-exercices' => true,
+                '--dotations-reconstituees' => '2024',
+            ]);
+            $tester->assertCommandIsSuccessful();
+            $this->em->clear();
+
+            $exercice = $this->em->getRepository(Exercice::class)->findOneBy(['annee' => 2024]);
+            $engagements = $this->em->getRepository(Engagement::class)->findBy(['exercice' => $exercice]);
+            self::assertCount(4, $engagements, 'La ligne du code associé entre avec les trois autres.');
+            $total = array_sum(array_map(static fn (Engagement $e) => $e->getMontant()->versFcfa(), $engagements));
+            $dotation = $this->em->getRepository(Dotation::class)->findOneBy(['exercice' => $exercice]);
+            self::assertNotNull($dotation);
+            self::assertSame($total, $dotation->getMontant()->versFcfa());
+            foreach ($engagements as $engagement) {
+                self::assertSame(StatutEcriture::VALIDE, $engagement->getStatut());
+            }
+        } finally {
+            $this->rollback();
+        }
+    }
+
+    /**
+     * Les décisions prises ligne par ligne à l'écran valent aussi ici : la
+     * paire séparée rend sa ligne positive, et la dotation la couvre.
+     */
+    public function testUnePaireSepareeALEcranCompteDansLaDotationReconstituee(): void
+    {
+        $tester = $this->demarrer();
+
+        try {
+            $auteur = $this->em->getRepository(Utilisateur::class)->findOneBy(['email' => 'rse.extrait@example.test']);
+            self::assertNotNull($auteur);
+            $annulation = IdentiteLigneImport::numeroter([[
+                'code' => '41116', 'ligne' => 'Gestion programme', 'exercice' => '2024', 'date' => '28/02/2024',
+                'nature' => 'Atelier', 'montant' => '-100000', 'observations' => 'ANNULATION CHARGE ATELIER',
+            ]])[0];
+            $this->em->persist(new AjustementImport($annulation, ActionAjustement::SEPARER, 'Séparée.', $auteur));
+            $this->em->flush();
+
+            $tester->execute([
+                'fichier' => $this->fichier,
+                '--auteur' => 'rse.extrait@example.test',
+                '--creer-exercices' => true,
+                '--dotations-reconstituees' => '2024',
+            ]);
+            $tester->assertCommandIsSuccessful();
+            $this->em->clear();
+
+            $dotation = $this->em->getRepository(Dotation::class)->findOneBy([]);
+            self::assertSame(1_000_000, $dotation?->getMontant()->versFcfa());
+            $atelier = $this->em->getRepository(Engagement::class)->findOneBy(['observations' => 'ATELIER ANNULE']);
+            self::assertSame(StatutEcriture::VALIDE, $atelier?->getStatut());
         } finally {
             $this->rollback();
         }
