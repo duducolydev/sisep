@@ -171,6 +171,41 @@ final class ServiceCourriel
     }
 
     /**
+     * Le même rappel, adressé à l'intéressé (décision de l'UGP du
+     * 30/12/2026). Jusque-là, seule l'UGP était prévenue : l'agent
+     * découvrait la fin de son contrat le jour où elle tombait.
+     *
+     * Volontairement sobre : le courriel ne dit que ce qui concerne la
+     * personne — sa fonction, sa date de fin — et renvoie vers l'UGP pour la
+     * suite. Il ne porte aucun lien vers SISEP, où la plupart des
+     * contractuels n'ont pas de compte.
+     */
+    public function echeanceContratAgent(string $destinataire, string $nomComplet, string $fonction, string $dateFin, int $jours): bool
+    {
+        $nom = $this->proteger($nomComplet);
+        $poste = $this->proteger($fonction);
+        $fin = $this->proteger($dateFin);
+        $delai = match (true) {
+            $jours < 0 => \sprintf('a pris fin il y a %d jour(s)', abs($jours)),
+            0 === $jours => "prend fin aujourd'hui",
+            default => \sprintf('prend fin dans %d jour(s)', $jours),
+        };
+        $delaiProtege = $this->proteger($delai);
+
+        $corps = <<<HTML
+            <p>Bonjour {$nom},</p>
+            <p>Votre contrat de prestation au titre du projet PHASAOC ({$poste}) {$delaiProtege},
+               le <strong>{$fin}</strong>.</p>
+            <p>Ce message est un rappel automatique. Si un renouvellement est en cours,
+               rapprochez-vous de l'unité de gestion du projet, qui seule peut le saisir.</p>
+            HTML;
+
+        $sujet = \sprintf('Votre contrat PHASAOC %s', $delai);
+
+        return $this->envoyer($destinataire, $sujet, 'Échéance de votre contrat', $corps);
+    }
+
+    /**
      * Le jeton voyage dans le fragment de l'adresse (après `#`), que le
      * navigateur n'envoie jamais au serveur : il ne finit ni dans les
      * journaux d'accès de nginx ni dans un en-tête Referer.

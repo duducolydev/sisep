@@ -142,7 +142,11 @@ final class ReferentielApplicatif
             'rh.consulter', 'rh.gerer', 'documents.gerer',
         ]);
 
-        $gestionnaireBudgetaire = new Role('gestionnaire_budgetaire', 'Gestionnaire budgétaire', true);
+        // Le libellé a changé le 30/12/2026 (« responsable administratif et
+        // financier »), pas le code : il est porté par les comptes déjà
+        // attribués et par la configuration des alertes. Les bases déjà en
+        // service sont reprises par Version20261230100000.
+        $gestionnaireBudgetaire = new Role('gestionnaire_budgetaire', 'Responsable administratif et financier', true);
         $accorder($gestionnaireBudgetaire, $permissions, [
             'activites.consulter', 'budget.engagement.saisir', 'budget.depense.saisir',
             'indicateurs.consulter', 'parties_prenantes.consulter', 'initiatives.consulter', 'exports.generer',
@@ -268,7 +272,7 @@ final class ReferentielApplicatif
             ['rapport.echeance_jours', '15', 'Délai (jours) après la fin du trimestre pour transmettre le rapport périodique'],
             ['initiatives.seuil_duree_risque', '0.6667', 'Fraction de la durée d\'une activité de projet écoulée à partir de laquelle une faible progression déclenche "à risque"'],
             ['initiatives.seuil_ecart_risque', '-0.20', 'Écart progression / durée écoulée en-deçà duquel une activité de projet passe "à risque"'],
-            ['alertes.destinataires', '', 'Adresses destinataires des alertes planifiées, séparées par des virgules (vide : les comptes coordonnateur et suivi-évaluation)'],
+            ['alertes.destinataires', '', 'Adresses destinataires des récapitulatifs d\'alertes, séparées par des virgules (vide : les comptes coordonnateur, suivi-évaluation et RAF). Sans effet sur le rappel adressé à chaque agent, qui part toujours à son adresse en fiche.'],
             ['alertes.contrat_jours', '30,15,7,0', "Jours restants déclenchant une alerte d'échéance de contrat"],
             ['alertes.relance_intervalle_jours', '7', 'Délai minimal (jours) entre deux relances automatiques du même rapport'],
         ];

@@ -286,7 +286,7 @@ final class SeedDatabaseCommand extends Command
 
         $coordonnateur = $creer('coordination@ansd.sn', 'Diagne', 'Aïssatou', 'Coordonnatrice PHASAOC', $structures[self::SIGLE_COORDINATION]);
         $suiviEvaluation = $creer('suivi-evaluation@ansd.sn', 'Ndiaye', 'Moussa', 'Responsable suivi-évaluation', $structures[self::SIGLE_COORDINATION]);
-        $gestionnaireBudgetaire = $creer('budget@ansd.sn', 'Fall', 'Khadija', 'Gestionnaire budgétaire', $structures['DAF']);
+        $gestionnaireBudgetaire = $creer('budget@ansd.sn', 'Fall', 'Khadija', 'Responsable administratif et financier', $structures['DAF']);
         $focalDsid = $creer('focal.dsid@ansd.sn', 'Sarr', 'Ibrahima', 'Point focal DSID', $structures['DSID']);
         $focalDpee = $creer('focal.dpee@dpee.sn', 'Ba', 'Fatou', 'Point focal DPEE', $structures['DPEE']);
         $lecteur = $creer('lecture@ansd.sn', 'Diop', 'Cheikh', 'Lecteur', null);

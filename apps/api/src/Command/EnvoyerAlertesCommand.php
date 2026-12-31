@@ -35,6 +35,11 @@ use Symfony\Component\Console\Style\SymfonyStyle;
  *    et 0 jours restants par défaut), donc quatre fois au plus sur la vie
  *    d'un contrat, sans colonne supplémentaire à maintenir.
  *
+ * Une échéance part à deux endroits depuis le 30/12/2026 : un rappel nominatif
+ * à l'agent concerné, s'il a une adresse en fiche, et le récapitulatif à ceux
+ * qui préparent les renouvellements — coordonnateur, responsable
+ * suivi-évaluation et responsable administratif et financier.
+ *
  * Les deux familles d'alertes sont indépendantes : un échec d'envoi n'arrête
  * pas la commande, ServiceCourriel journalisant et renvoyant false. Le code
  * de retour reste SUCCESS — un cron qui échoue sur une panne SMTP ne dit
@@ -54,8 +59,13 @@ final class EnvoyerAlertesCommand extends Command
     private const DEFAUT_CONTRAT_JOURS = '30,15,7,0';
     private const DEFAUT_INTERVALLE_RELANCE = 7;
 
-    /** Rôles destinataires à défaut d'adresses configurées : ceux qui pilotent le projet. */
-    private const ROLES_PILOTAGE = ['coordonnateur', 'responsable_suivi_evaluation'];
+    /**
+     * Rôles destinataires à défaut d'adresses configurées : ceux qui pilotent
+     * le projet, et depuis le 30/12/2026 le responsable administratif et
+     * financier — c'est lui qui prépare les renouvellements, il n'avait pas
+     * de raison d'apprendre les échéances par quelqu'un d'autre.
+     */
+    private const ROLES_PILOTAGE = ['coordonnateur', 'responsable_suivi_evaluation', 'gestionnaire_budgetaire'];
 
     public function __construct(
         private readonly RapportPeriodiqueRepository $rapports,
@@ -186,6 +196,7 @@ final class EnvoyerAlertesCommand extends Command
                 'fonction' => $personnel->getFonction(),
                 'dateFin' => $contrat->getDateFin()?->format('Y-m-d') ?? '',
                 'jours' => $jours,
+                'email' => $personnel->getEmail(),
             ];
         }
 
@@ -211,11 +222,34 @@ final class EnvoyerAlertesCommand extends Command
         }
 
         $io->text('  Destinataires : '.implode(', ', $destinataires));
+
+        // L'intéressé d'abord : c'est lui que la fin de contrat concerne, et
+        // jusqu'au 30/12/2026 il était le seul à ne pas être prévenu. Sans
+        // adresse en fiche, personne ne peut l'avertir — on le dit, plutôt
+        // que de le taire.
+        $avecAdresse = array_filter($lignes, static fn (array $l) => null !== $l['email'] && false !== filter_var($l['email'], \FILTER_VALIDATE_EMAIL));
+        $sansAdresse = \count($lignes) - \count($avecAdresse);
+        if ($sansAdresse > 0) {
+            $io->text(\sprintf('  %d agent(s) sans adresse en fiche : seul le récapitulatif partira.', $sansAdresse));
+        }
+
         if ($simulation) {
             return 0;
         }
 
         $courriels = 0;
+        foreach ($avecAdresse as $ligne) {
+            if ($this->courriels->echeanceContratAgent(
+                (string) $ligne['email'],
+                $ligne['nomComplet'],
+                $ligne['fonction'],
+                $ligne['dateFin'],
+                $ligne['jours'],
+            )) {
+                ++$courriels;
+            }
+        }
+
         foreach ($destinataires as $destinataire) {
             if ($this->courriels->echeancesContrats($destinataire, $lignes)) {
                 ++$courriels;
