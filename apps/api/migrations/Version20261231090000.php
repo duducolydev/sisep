@@ -17,9 +17,14 @@ use Doctrine\Migrations\AbstractMigration;
  * base, et un seuil que la coordination ne voit pas est un seuil qu'elle ne
  * peut pas régler — c'est précisément ce que le P6 refusait.
  *
- * `ON DUPLICATE KEY UPDATE code = code` ne fait rien quand le paramètre existe
+ * `ON DUPLICATE KEY UPDATE` ne fait rien quand le paramètre existe
  * déjà : la migration est rejouable, et elle n'écrase pas un seuil que la
  * coordination aurait réglé avant de l'appliquer.
+ *
+ * Sur une base neuve, elle n'insère rien : `app:amorcer` y sème tout le
+ * référentiel, ces trois paramètres compris, et s'arrêtait sur un doublon
+ * quand la migration les avait posés avant lui. « Neuve » s'entend comme pour
+ * lui : aucune permission en base.
  */
 final class Version20261231090000 extends AbstractMigration
 {
@@ -38,8 +43,10 @@ final class Version20261231090000 extends AbstractMigration
     {
         foreach (self::PARAMETRES as [$code, $valeur, $description]) {
             $this->addSql(
-                'INSERT INTO parametres (code, valeur, description) VALUES (:code, :valeur, :description)
-                 ON DUPLICATE KEY UPDATE code = code',
+                'INSERT INTO parametres (code, valeur, description)
+                 SELECT :code, :valeur, :description FROM DUAL
+                 WHERE EXISTS (SELECT 1 FROM permissions)
+                 ON DUPLICATE KEY UPDATE code = parametres.code',
                 ['code' => $code, 'valeur' => $valeur, 'description' => $description],
             );
         }
